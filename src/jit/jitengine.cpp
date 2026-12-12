@@ -1366,6 +1366,7 @@ bool CJitEngine::publish_code(void *code_holder, void **out_fn) {
 }
 
 void CJitEngine::reclaim_code() {
+  ++m_deg[kDegReclaims];
   // printf("[JIT][CPU%d] code reclaim: %llu MB freed\n", m_cpu_id,
   //        (unsigned long long) (m_code_bytes >> 20));
   delete (asmjit::JitRuntime *)m_rt;
@@ -1385,6 +1386,7 @@ void CJitEngine::reclaim_code() {
   ++m_itb_gen;            // freed bodies: epoch-keyed data links must miss
   ++m_epoch;
   note_epoch(EPOCH_RECLAIM);
+  ras_clear(); // ... and so must the return stack's host addresses
   // The records belonged to the code just freed, so they are all dead --
   // but the STORAGE is kept and handed out again from the beginning.
   // Freeing it here (as this once did) left the pool counter behind, and
@@ -3852,8 +3854,11 @@ void CJitEngine::compile_block(
   uint32_t body_off = 0;
   size_t csz = 0;
   if (!assemble_block(b, words, plen, terminator_branch, terminator_jmp, hs,
-                      &fn, &body_off, &csz))
+                      &fn, &body_off, &csz)) {
+    ++m_deg[kDegNotAssembled];
     return;
+  }
+  ++m_deg[kDegCompiled];
   // Mark the source as code first, then check that it is still what was
   // compiled. A store by another processor is then either seen by the
   // re-check, or made after the bits were set, and reported by its own

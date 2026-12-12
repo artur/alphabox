@@ -1070,6 +1070,141 @@ def g_jitmisc(b):
         b.store(23, "r23 = r21 + r22", 0xAAAA)
 
 
+# --- jitcall: calls and returns ---------------------------------------------------------
+#
+# With ALPHABOX_JIT_RAS=1 the AArch64 emitter keeps a return stack
+# (src/jit/jitemit_a64.hpp, "Return prediction"; the gate runs this group
+# that way too): a compiled BSR or JSR pushes its return address, a compiled
+# RET that goes to the top entry's leaves through a host RET to the call
+# site. These are the shapes that must not care: calls that nest, a
+# recursion deeper than the stack's 16 entries, a return to somewhere else
+# in the pass that runs compiled, and a RET to the address of an entry whose
+# call was left by JMP. The link registers are R17 and R16 (R26 is the
+# harness's).
+
+def _routine(b, items):
+    """Emit words with local labels: ("L", name) marks the next word,
+    ("B", opname, ra, name) is a branch to a label, ("A", reg, name) puts
+    a label's address in reg (two words: BR reg, LDA)."""
+    pos, n = {}, 0
+    for it in items:
+        if isinstance(it, tuple) and it[0] == "L":
+            pos[it[1]] = n
+        else:
+            n += 2 if isinstance(it, tuple) and it[0] == "A" else 1
+    n = 0
+    for it in items:
+        if isinstance(it, tuple) and it[0] == "L":
+            continue
+        if isinstance(it, tuple) and it[0] == "B":
+            b.emit(bra(OP[it[1]], it[2], pos[it[3]] - (n + 1)))
+            n += 1
+        elif isinstance(it, tuple) and it[0] == "A":
+            b.emit(bra(OP["BR"], it[1], 0))        # reg = address of word n+1
+            b.emit(mem(OP["LDA"], it[1], it[1], 4 * (pos[it[2]] - (n + 1))))
+            n += 2
+        else:
+            b.emit(it)
+            n += 1
+
+
+def _addi(r, k):
+    return opl(0x10, 0x20, r, k, r)                # ADDQ r,#k,r
+
+
+def g_jitcall(b):
+    RET17, RET16 = jmp(2, R31, 17), jmp(2, R31, 16)
+
+    b.begin("jitcall: BSR and JSR, one call inside another")
+    b.load(1, 0)
+    _routine(b, [
+        ("B", "BSR", 17, "f1"),
+        _addi(1, 1),
+        ("A", 5, "f2"),
+        jmp(1, 17, 5),                             # JSR r17,(r5)
+        _addi(1, 2),
+        ("B", "BR", R31, "end"),
+        ("L", "f1"),
+        opr(0x11, 0x20, 17, R31, 16),              # BIS: r16 = the link
+        ("B", "BSR", 17, "f2"),
+        _addi(1, 16),
+        RET16,
+        ("L", "f2"),
+        _addi(1, 64),
+        RET17,
+        ("L", "end"),
+    ])
+    b.store(1, "f1 (calls f2), then f2 by JSR", 64 + 16 + 1 + 64 + 2)
+
+    b.begin("jitcall: a recursion 40 deep")
+    b.load(1, 0)
+    b.load(2, 40)
+    b.emit(mem(OP["LDA"], 9, R_SCR, JSCR + 0xC00))  # a stack, growing down
+    _routine(b, [
+        ("B", "BSR", 17, "rec"),
+        ("B", "BR", R31, "end"),
+        ("L", "rec"),
+        mem(OP["LDA"], 9, 9, -8),
+        mem(OP["STQ"], 17, 9, 0),
+        opr(0x10, 0x20, 1, 2, 1),                  # ADDQ r1,r2,r1
+        opl(0x10, 0x29, 2, 1, 2),                  # SUBQ r2,#1,r2
+        ("B", "BEQ", 2, "base"),
+        ("B", "BSR", 17, "rec"),
+        ("L", "base"),
+        mem(OP["LDQ"], 17, 9, 0),
+        mem(OP["LDA"], 9, 9, 8),
+        RET17,
+        ("L", "end"),
+    ])
+    b.store(1, "40 + 39 + ... + 1", 820)
+    b.store(2, "the count", 0)
+
+    # The callee returns to its caller while its blocks are recorded and
+    # compiled, and to another address in the first and the last pass.
+    b.begin("jitcall: a RET that does not go back to its call, then one "
+            "that does")
+    b.load(1, 0)
+    edge(b, 8, 7)
+    _routine(b, [
+        ("A", 5, "alt"),
+        ("B", "BSR", 17, "f"),
+        _addi(1, 1),
+        ("B", "BR", R31, "next"),
+        ("L", "alt"),
+        _addi(1, 32),
+        ("L", "next"),
+        ("B", "BSR", 17, "g"),
+        _addi(1, 64),
+        ("B", "BR", R31, "end"),
+        ("L", "f"),
+        opr(0x11, 0x26, 8, 5, 17),                 # CMOVNE edge: link = alt
+        RET17,
+        ("L", "g"),
+        RET17,
+        ("L", "end"),
+    ])
+    b.store(1, "alt, then g's return", 32 + 64)
+
+    # f is left by JMP, so its call's entry stays on the return stack; the
+    # RET that follows goes to that entry's address without a call.
+    b.begin("jitcall: a RET to the return address of a call left by JMP")
+    b.load(1, 0)
+    b.load(3, 0)
+    _routine(b, [
+        ("B", "BSR", 17, "f"),
+        ("L", "ret1"),
+        _addi(1, 1),
+        ("B", "BNE", 3, "end"),
+        _addi(3, 1),
+        ("A", 17, "ret1"),
+        RET17,
+        ("L", "f"),
+        jmp(0, R31, 17),                           # JMP (r17)
+        ("L", "end"),
+    ])
+    b.store(1, "ret1 reached twice", 2)
+
+
 # --- jitxlate: the memory helpers' translation -----------------------------------------
 
 SEG32_21264 = 0xFFFFFFFF80000000  # SPE<0>: VA<47:30> = 3FFFE -> PA<29:0>
@@ -1188,10 +1323,13 @@ GROUPS = [
     ("jitsmc", "JIT: an instruction rewritten by a store and by HW_ST, then "
                "IC_FLUSH"),
     ("jitmisc", "JIT: RPCC in compiled code"),
+    ("jitcall", "JIT: calls and returns: nested, a recursion 40 deep, a RET "
+                "that goes elsewhere, a RET without its call"),
     ("jitxlate", "JIT: the memory helpers' translation on each superpage, a "
                  "TB hit and miss, an ACV and a fault-on-read"),
 ]
 EMIT = {"jitregs": g_jitregs, "jitbranch": g_jitbranch,
         "jitfault": g_jitfault, "jitint": g_jitint, "jitllsc": g_jitllsc,
         "jitpal": g_jitpal, "jitmode": g_jitmode, "jitsmc": g_jitsmc,
-        "jitmisc": g_jitmisc, "jitxlate": g_jitxlate}
+        "jitmisc": g_jitmisc, "jitxlate": g_jitxlate,
+        "jitcall": g_jitcall}

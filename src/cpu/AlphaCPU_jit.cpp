@@ -311,10 +311,317 @@ static const bool g_trace_icprobe = getenv("ALPHABOX_TRACE_ICPROBE") != nullptr;
 // no link is patched and every computed jump returns to the dispatcher -- so
 // every block starts from jit_run, the way a JIT_VERIFY build runs them. A
 // switch for telling a chaining fault from anything else, not for speed.
+// ALPHABOX_JIT_SHADOW=1: every compiled block that can be run twice is --
+// by the interpreter, then, from the same registers and memory, as the code
+// a production build runs (inline memory probes, probe reuse, pins, exits),
+// and the two results are compared (jit_shadow_block). A JIT_VERIFY build
+// compiles a different block: its memory accesses are helper calls that
+// replay the interpreter's, so it cannot see those paths. 2: the page cache
+// is emptied before the compiled pass too, so the probes' cold stubs run.
+// One processor only: another's stores between the passes read as a
+// difference. Blocks do not chain, as with ALPHABOX_JIT_CHAIN=0.
+static const int g_jit_shadow = [] {
+#ifdef JIT_VERIFY
+  return 0;
+#else
+  const char *e = getenv("ALPHABOX_JIT_SHADOW");
+  return e ? atoi(e) : 0;
+#endif
+}();
 static const bool g_jit_chain = [] {
   const char *e = getenv("ALPHABOX_JIT_CHAIN");
-  return !(e && strcmp(e, "0") == 0);
+  return !g_jit_shadow && !(e && strcmp(e, "0") == 0);
 }();
+
+// ALPHABOX_JIT_RAS=1: the AArch64 emitter's return stack. Off by default:
+// a compiled RET finds its target through the computed-jump cache. The
+// same-binary A/B of 2026-12-12 did not resolve a gain (docs/performance.md,
+// "Return prediction"), so it stays a switch until one does. Off as well
+// whenever blocks do not chain.
+bool CAlphaCPU::jit_ras_wanted() {
+  const char *e = getenv("ALPHABOX_JIT_RAS");
+  return g_jit_chain && e && strcmp(e, "1") == 0;
+}
+
+// One line per processor at exit: how much of the run was compiled code,
+// and how often the engine fell back without saying so.
+void CAlphaCPU::jit_exit_report() {
+#ifdef JIT_VERIFY
+  return; // the interpreter runs every block there: the share says nothing
+#else
+  const u64 total = m_icount_before_reset + state.instruction_count;
+  if (!m_jit || !total)
+    return;
+  const uint64_t *d = m_jit->m_deg;
+  printf("[JIT][CPU%d] %llu instructions, %.1f%% in compiled code; %llu "
+         "blocks compiled, %llu not assembled, %llu exits without a link "
+         "record, %llu code reclaims\n",
+         (int)state.iProcNum, (unsigned long long)total,
+         100.0 * (double)m_jit_native_instr / (double)total,
+         (unsigned long long)d[CJitEngine::kDegCompiled],
+         (unsigned long long)d[CJitEngine::kDegNotAssembled],
+         (unsigned long long)d[CJitEngine::kDegNoExitRec],
+         (unsigned long long)d[CJitEngine::kDegReclaims]);
+#endif
+}
+
+void CAlphaCPU::jit_shadow_report() {
+  if (!g_jit_shadow)
+    return;
+  printf("[JIT][SHADOW][CPU%d] %llu blocks compared, %llu mismatches; not "
+         "compared: %llu by opcode, %llu by memory, %llu diverted, %llu "
+         "bailed, %llu disturbed\n",
+         (int)state.iProcNum, (unsigned long long)m_shadow_n[kShCompared],
+         (unsigned long long)m_shadow_n[kShBad],
+         (unsigned long long)m_shadow_n[kShOps],
+         (unsigned long long)m_shadow_n[kShMem],
+         (unsigned long long)m_shadow_n[kShDiverted],
+         (unsigned long long)m_shadow_n[kShBailed],
+         (unsigned long long)m_shadow_n[kShDisturbed]);
+}
+
+// One dispatch of a compiled block under ALPHABOX_JIT_SHADOW. Returns the
+// instructions the interpreter ran, or -1 when the block is not one to
+// compare and nothing was run (the caller runs it compiled, as usual).
+//
+// Not compared: a block with an instruction whose second run would differ
+// by itself -- CALL_PAL, the PALcode instructions, RPCC/RC/RS, LDx_L/STx_C
+// (the JIT_VERIFY lane checks those) -- and one whose memory access cannot
+// be undone or repeated: a device's, an unaligned one, one whose translation
+// is not cached, a store into the block's own source. A block the
+// interpreter left by an interrupt or a fault has nothing to compare with,
+// and neither has one whose compiled pass bailed to the interpreter, or one
+// whose loads a device wrote under ("disturbed").
+int CAlphaCPU::jit_shadow_block(void *block, u64 start_virt) {
+  CJitEngine::JitBlock *b = (CJitEngine::JitBlock *)block;
+  const u32 len = b->prefix_len;
+  const u64 tag = b->tag;
+  if (len == 0 || len > 64 || b->phys + 4 * (u64)len > dram_size)
+    return -1;
+  u32 vw[64];
+  memcpy(vw, (const u8 *)dram_ptr + b->phys, 4 * (size_t)len);
+  for (u32 k = 0; k < len; ++k) {
+    const u32 opc = vw[k] >> 26, fn = vw[k] & 0xffff;
+    if (opc == 0x00 || opc == 0x19 || opc == 0x1b || opc == 0x1d ||
+        opc == 0x1e || opc == 0x1f || opc == 0x2a || opc == 0x2b ||
+        opc == 0x2e || opc == 0x2f ||
+        (opc == 0x18 && (fn == 0xC000 || fn == 0xE000 || fn == 0xF000))) {
+      ++m_shadow_n[kShOps];
+      return -1;
+    }
+  }
+  // A difference is tried once more from the block's start before it is
+  // believed: a device's write that the load check below cannot see (into a
+  // place the block also stores to) does not come twice.
+  int attempt = 0;
+again:
+  u64 r_pre[64], f_pre[64];
+  memcpy(r_pre, state.r, sizeof(r_pre));
+  memcpy(f_pre, state.f, sizeof(f_pre));
+  const u64 fpcr_pre = state.fpcr, exc_pre = state.exc_sum, pc_pre = state.pc;
+  // A store's record is the two quadwords at and after its own, so one
+  // that is too wide, or lands beside its place, is seen as well.
+  constexpr u32 kWin = 16;
+  struct Store {
+    u64 phys;
+    u8 old[kWin];
+  } st[64];
+  // What the block loads, too: a device that writes guest memory (an OHCI
+  // controller's HCCA, a DMA transfer) between or during the two passes
+  // makes them differ, and that is no fault of the compiled code. A load's
+  // place that no store of the block touches must read the same before the
+  // compiled pass and after it as it did before the interpreter's.
+  struct Load {
+    u64 phys;
+    u8 pre[kWin];
+  } ld[64];
+  u32 sn = 0, ln = 0;
+  bool comparable = true, clean = true;
+  u64 vpc = start_virt;
+  u32 ran = 0;
+  for (u32 k = 0; k < len; ++k) {
+    const u32 ins = vw[k], opc = ins >> 26;
+    const int ra = (ins >> 21) & 0x1f, rb = (ins >> 16) & 0x1f;
+    // Bytes of a memory-format access, 0 for anything else.
+    static const u8 kBytes[64] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 8, 2, 2, 1, 8, // LDBU..STQ_U
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        4, 8, 4, 8, 4, 8, 4, 8, 4, 8, 0, 0, 4, 8, 0, 0, // LDF..STT, LDL..STQ
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const u32 bytes = kBytes[opc];
+    const bool store = opc == 0x0d || opc == 0x0e || opc == 0x0f ||
+                       (opc >= 0x24 && opc <= 0x27) || opc == 0x2c ||
+                       opc == 0x2d;
+    if (comparable && bytes && (store || ra != 31)) { // not a prefetch
+      u64 va = (rb == 31 ? (u64)0 : state.r[RREG(rb)]) +
+               (u64)(s64)(int16_t)(ins & 0xffff);
+      if (opc == 0x0b || opc == 0x0f)
+        va &= ~U64(7);
+      u64 phys = 0;
+      if ((va & (bytes - 1)) ||
+          jit_xlate(va, store ? ACCESS_WRITE : ACCESS_READ, state.cm, &phys) !=
+              XL_OK ||
+          phys + bytes > dram_size)
+        comparable = false;
+      else if (store) {
+        const u64 win = phys & ~U64(7);
+        if (win + kWin > dram_size ||
+            (win + kWin > b->phys && win < b->phys + 4 * (u64)len))
+          comparable = false;
+        else {
+          st[sn].phys = win;
+          memcpy(st[sn].old, (const u8 *)dram_ptr + win, kWin);
+          ++sn;
+        }
+      } else {
+        const u64 win = phys & ~U64(7);
+        if (win + kWin > dram_size)
+          comparable = false;
+        else {
+          ld[ln].phys = win;
+          memcpy(ld[ln].pre, (const u8 *)dram_ptr + win, kWin);
+          ++ln;
+        }
+      }
+    }
+    u64 jtgt = 0;
+    if (opc == 0x1a)
+      jtgt = ((rb == 31 ? (u64)0 : state.r[RREG(rb)]) & ~U64(3)) | (tag & 3);
+    execute();
+    ++ran;
+    vpc += 4;
+    if (state.pc != vpc) {
+      const int64_t bdisp = (int64_t)((uint64_t)(ins & 0x1FFFFF) << 43) >> 43;
+      if (!((opc >= 0x30 && state.pc == vpc + (u64)(bdisp * 4)) ||
+            (opc == 0x1a && state.pc == jtgt)))
+        clean = false;
+      break;
+    }
+  }
+  if (!comparable || !clean || b->code == nullptr || b->tag != tag ||
+      b->prefix_len != len) {
+    ++m_shadow_n[!comparable ? kShMem : kShDiverted];
+    return (int)ran;
+  }
+  // The interpreter's result, which stands whatever the compiled pass does.
+  u64 r_i[64], f_i[64];
+  u8 st_new[64][kWin];
+  memcpy(r_i, state.r, sizeof(r_i));
+  memcpy(f_i, state.f, sizeof(f_i));
+  const u64 fpcr_i = state.fpcr, exc_i = state.exc_sum, pc_i = state.pc;
+  for (u32 i = 0; i < sn; ++i)
+    memcpy(st_new[i], (const u8 *)dram_ptr + st[i].phys, kWin);
+  // Back to where the block started: memory (last store first, two may
+  // overlap), registers, FPCR.
+  for (u32 i = sn; i-- > 0;)
+    memcpy((u8 *)dram_ptr + st[i].phys, st[i].old, kWin);
+  memcpy(state.r, r_pre, sizeof(r_pre));
+  memcpy(state.f, f_pre, sizeof(f_pre));
+  state.fpcr = fpcr_pre;
+  state.exc_sum = exc_pre;
+  state.pc = pc_pre;
+  auto disturbed = [&]() {
+    for (u32 i = 0; i < ln; ++i) {
+      bool stored = false;
+      for (u32 k = 0; k < sn && !stored; ++k)
+        stored =
+            st[k].phys < ld[i].phys + kWin && ld[i].phys < st[k].phys + kWin;
+      if (!stored &&
+          memcmp(ld[i].pre, (const u8 *)dram_ptr + ld[i].phys, kWin) != 0)
+        return true;
+    }
+    return false;
+  };
+  bool moved = disturbed();
+  if (g_jit_shadow > 1)
+    flush_data_page_cache();
+  // A budget of nothing: every gated exit leaves, so a loop on itself runs
+  // once; the links are never filled (g_jit_chain), so every other exit
+  // leaves too, and writes the PC.
+  m_jit_budget = 0;
+  m_link_from = nullptr;
+  state.f[31] = 0;
+  const u32 done = b->code(this, &state.r[0]);
+  state.r[31] = 0;
+  m_link_from = nullptr;
+  moved = moved || disturbed();
+  if (moved) {
+    ++m_shadow_n[kShDisturbed];
+  } else if (done < ran) {
+    ++m_shadow_n[kShBailed];
+  } else {
+    ++m_shadow_n[kShCompared];
+    static std::atomic<int> reported{0};
+    bool bad = false;
+    auto diff = [&](const char *what, int n, u64 interp, u64 jit) {
+      if (interp == jit)
+        return;
+      if (attempt == 0) {
+        bad = true;
+        return;
+      }
+      if (!bad && reported.fetch_add(1) < 20) {
+        printf("[JIT][SHADOW][CPU%d] MISMATCH block %016llx (%u instr, ran "
+               "%u, compiled %u):",
+               (int)state.iProcNum, (unsigned long long)tag, len, ran, done);
+        for (u32 w = 0; w < len; ++w)
+          printf(" %08x", vw[w]);
+        printf("\n");
+      }
+      if (reported.load() <= 20)
+        printf("[JIT][SHADOW]   %s%d interp=%016llx jit=%016llx\n", what, n,
+               (unsigned long long)interp, (unsigned long long)jit);
+      bad = true;
+    };
+    diff("done", 0, ran, done);
+    diff("pc", 0, pc_i, state.pc);
+    for (int i = 0; i < 64; ++i)
+      if (i != 31)
+        diff("r", i, r_i[i], state.r[i]);
+    for (int i = 0; i < 64; ++i)
+      if (i != 31)
+        diff("f", i, f_i[i], state.f[i]);
+    diff("fpcr", 0, fpcr_i, state.fpcr);
+    diff("exc_sum", 0, exc_i, state.exc_sum);
+    for (u32 i = 0; i < sn; ++i)
+      for (u32 q = 0; q < kWin; q += 8) {
+        u64 vi, vj;
+        memcpy(&vi, st_new[i] + q, 8);
+        memcpy(&vj, (const u8 *)dram_ptr + st[i].phys + q, 8);
+        diff(q ? "store+8 " : "store ", (int)i, vi, vj);
+      }
+    if (bad && attempt == 0) {
+      // Back to the block's start, and the whole comparison again.
+      --m_shadow_n[kShCompared];
+      for (u32 i = sn; i-- > 0;)
+        memcpy((u8 *)dram_ptr + st[i].phys, st[i].old, kWin);
+      memcpy(state.r, r_pre, sizeof(r_pre));
+      memcpy(state.f, f_pre, sizeof(f_pre));
+      state.fpcr = fpcr_pre;
+      state.exc_sum = exc_pre;
+      state.pc = pc_pre;
+      break_seq_icache();
+      attempt = 1;
+      goto again;
+    }
+    if (bad) {
+      ++m_shadow_n[kShBad];
+      fflush(stdout);
+    } else if (attempt) {
+      --m_shadow_n[kShCompared]; // equal the second time: a device's write
+      ++m_shadow_n[kShDisturbed];
+    }
+  }
+  for (u32 i = 0; i < sn; ++i)
+    memcpy((u8 *)dram_ptr + st[i].phys, st_new[i], kWin);
+  memcpy(state.r, r_i, sizeof(r_i));
+  memcpy(state.f, f_i, sizeof(f_i));
+  state.fpcr = fpcr_i;
+  state.exc_sum = exc_i;
+  state.pc = pc_i;
+  break_seq_icache();
+  return (int)ran;
+}
 void CAlphaCPU::trace_icprobe(int i, u64 va) {
   const auto &l = state.icache[i];
   if (!(l.valid && (l.asn == state.asn || l.asm_bit) &&
@@ -1096,6 +1403,13 @@ void CAlphaCPU::jit_run(int budget) {
       // vector, whose flush (above) runs only for an entry through here;
       // jit_indirect refuses it for computed jumps, and this for the static
       // exits (a PC-relative branch in PALcode to PAL_BASE).
+      if (g_jit_shadow) {
+        const int sd = jit_shadow_block(b, start_virt);
+        if (sd >= 0) {
+          budget -= sd;
+          continue;
+        }
+      }
       if (m_link_from &&
           (!g_jit_chain || start_virt == m_idle_pc || start_virt == m_park_pc ||
            start_virt == (state.pal_base | 1))) {
@@ -1172,6 +1486,7 @@ void CAlphaCPU::jit_run(int budget) {
       // the jit_run boundary above, so a hot compiled loop can't run the
       // cycle counter ahead of real time
       state.instruction_count += done;
+      m_jit_native_instr += done;
       budget -= done;
 #ifdef JIT_STATS
       m_jit->note_hot_pc(start_virt, start_phys, done, (const u8 *)dram_ptr);

@@ -3020,6 +3020,59 @@ bool CJitEngine::assemble_block(JitBlock *b, const uint32_t *words,
     a.str(a64::x9, a64_cpu_field(a, m_off.link_target, 3));
     a.b(lbl);
   };
+  // Return prediction. A guest return compiled as an indirect branch is one
+  // the host predicts badly: every caller of a function leaves through the
+  // same branch, and the computed-jump cache behind it holds one target a
+  // slot. So a call (JSR, BSR with a link register) pushes its return
+  // address on the processor's return stack (CAlphaCPU::m_jit_ras) with the
+  // address of its landing code, and leaves through a host BL over that
+  // code; a RET whose target is the top entry's leaves through a host RET to
+  // it. The host's own return stack then pairs the two. The landing code is
+  // the call site's static exit to the return address, so it validates
+  // itself (epoch, link) like any other; the entry's key carries the mode,
+  // as the computed-jump cache's does, and a reclaim empties the stack
+  // (CJitEngine::ras_clear), the only time a host address in it dies. An
+  // entry that does not match -- a longjmp, a deeper recursion than the
+  // stack, a return across a dispatch -- costs the compare and takes the
+  // computed-jump path. Native-mode blocks only. Off unless ALPHABOX_JIT_RAS=1
+  // (CAlphaCPU::jit_ras_wanted).
+  const bool ras = m_ras_on && !pal_block;
+  // key in x12 = pc | the live mode; clobbers x3
+  auto ras_key = [&](const a64::Gp &dst, const a64::Gp &pc) {
+    a.ldr(a64::w3, a64_cpu_field(a, m_off.state_cm, 2));
+    a.orr(dst, pc, a64::x3);
+  };
+  // Push {ret_pc | mode, landing}. Leaves x9 alone; clobbers x2, x3,
+  // x10-x12 and x17.
+  auto ras_push = [&](uint64_t ret_pc, const Label &landing) {
+    a.ldr(a64::w10, a64_cpu_field(a, m_off.jit_ras_top, 2));
+    a.add(a64::w10, a64::w10, imm(1));
+    a.and_(a64::w10, a64::w10, imm(m_off.jit_ras_mask));
+    a.str(a64::w10, a64_cpu_field(a, m_off.jit_ras_top, 2));
+    a64_add_imm(a, a64::x11, a64::x19, m_off.jit_ras);
+    a.add(a64::x11, a64::x11, a64::x10, a64::lsl(4));
+    load_lit(a64::x12, ret_pc);
+    ras_key(a64::x12, a64::x12);
+    a.adr(a64::x2, landing);
+    a.stp(a64::x12, a64::x2, a64::ptr(a64::x11));
+  };
+  // Pop; if the entry is for the target in x9, return to its landing code.
+  // Falls through otherwise. Clobbers x1-x3, x10-x12 and x17.
+  auto ras_ret = [&]() {
+    Label other = a.new_label();
+    a.ldr(a64::w10, a64_cpu_field(a, m_off.jit_ras_top, 2));
+    a64_add_imm(a, a64::x11, a64::x19, m_off.jit_ras);
+    a.add(a64::x11, a64::x11, a64::x10, a64::lsl(4));
+    a.ldp(a64::x12, a64::x2, a64::ptr(a64::x11));
+    a.sub(a64::w10, a64::w10, imm(1));
+    a.and_(a64::w10, a64::w10, imm(m_off.jit_ras_mask));
+    a.str(a64::w10, a64_cpu_field(a, m_off.jit_ras_top, 2));
+    ras_key(a64::x1, a64::x9);
+    a.cmp(a64::x12, a64::x1);
+    a.b_ne(other);
+    a.ret(a64::x2);
+    a.bind(other);
+  };
 #endif
   // Test the branch's register where it lives -- its pin, the value-forward
   // slot, or one load into x0 (which then forwards it) -- and branch to
@@ -3160,6 +3213,22 @@ bool CJitEngine::assemble_block(JitBlock *b, const uint32_t *words,
 #ifndef JIT_VERIFY
     Label exit_chain = a.new_label();
     a64_emit_gate(a, m_off, exit_chain);
+    {
+      // JSR (hint 1) with a link register calls; RET (hint 2) returns. JMP
+      // and JSR_COROUTINE are left to the computed-jump cache.
+      const uint32_t jw = words[plen - 1];
+      const unsigned hint = (jw >> 14) & 3;
+      if (ras && (jw >> 26) == 0x1a && hint == 1 && ((jw >> 21) & 0x1f) != 31) {
+        Label landing = a.new_label(), go = a.new_label();
+        ras_push((b->tag + 4 * (uint64_t)plen) & ~(uint64_t)3, landing);
+        a.bl(go);
+        a.bind(landing);
+        emit_static_exit(b->tag + 4 * (uint64_t)plen, xrec, 0, exit_chain);
+        a.bind(go);
+      } else if (ras && (jw >> 26) == 0x1a && hint == 2) {
+        ras_ret();
+      }
+    }
     // Inline computed-jump cache (m_ind_cache, through the cpu's
     // m_jit_ind_base): hash the target, match tag (target | the live mode,
     // see ind_cache_fill) + current epoch, tail into the body. A PALmode
@@ -3228,6 +3297,16 @@ bool CJitEngine::assemble_block(JitBlock *b, const uint32_t *words,
         const bool stub = taken_backward;
         if (taken_backward)
           a64_emit_gate(a, m_off, gate_out);
+        // A call (see "Return prediction"), a function's call of itself
+        // included: its exit below is then the branch back to this body.
+        if (ras && lopc == 0x34 && ((lw >> 21) & 0x1f) != 31) {
+          Label landing = a.new_label(), go = a.new_label();
+          ras_push(bfall, landing);
+          a.bl(go);
+          a.bind(landing);
+          emit_static_exit(bfall, xrec, 1, exit_chain);
+          a.bind(go);
+        }
         emit_static_exit(btgt, xrec, 0, exit_chain);
         if (stub) { // the gate's way out: the PC, then leave
           a.bind(gate_out);

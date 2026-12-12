@@ -1922,6 +1922,38 @@ the cache and goes to the helper, and the separate TST and branch go.
   reason (`alignfold-axp2`); the host was never quiet long enough for a
   third. It passed a Windows boot. Not merged.
 
+### Return prediction
+
+The survey below names it as what every comparable emulator does: compile a
+guest call and return as a host `BL` and `RET`, so that the host's return
+predictor pairs them. It was built on 2026-12-12 as a return stack of 16
+entries per processor (`ALPHABOX_JIT_RAS=1`; `jitemit_a64.hpp`, "Return
+prediction"): a compiled `JSR` or `BSR` pushes the guest return address,
+with the mode, and the address of its landing code, and a compiled `RET` to
+the top entry's address leaves through a host `RET`. On an SRM boot 546 of
+589 million compiled returns left that way, where the computed-jump cache
+hits about four in ten.
+
+It did not show in the time. Same binary, return stack off against on:
+
+| Ledger label | Workload | Result |
+| --- | --- | --- |
+| `ras-axp` | axpbench, all sections, 3 rounds | -0.2%, inconclusive |
+| `ras-cab` | makecab, 3 rounds | -1.9%, inconclusive |
+| `ras-call10` | axpbench `call` at scale 10, 4 rounds | -6.8%, inconclusive |
+| `ras-call10b` | the same, 8 rounds | +2.8%, inconclusive |
+
+In the last two a few rounds of one arm ran about 15% slow, first the arm
+without the stack and then the arm with it; the fast rounds of both arms
+were the same, 2710 to 2750 ms. The `call` section is a loop around a leaf
+function with one return address, which the computed-jump cache already
+serves on every pass, and the host predicts an indirect branch with one
+target as well as it predicts a return. A workload whose returns go to many
+callers would be the one to show a gain; none of the three here is that
+enough to be measured on this host. It stays off by default and behind the
+switch until a measurement resolves, either way. The oracle's `jitcall`
+group runs with it on.
+
 ### And some that did, for contrast
 
 **The 8514/A pixel routine**: a mask instead of six divides, direct memory

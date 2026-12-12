@@ -335,6 +335,7 @@ with SDL and pcap; on another build only the trees are compared.
 | Tool | Purpose |
 | --- | --- |
 | `JIT_VERIFY` build | Every compiled block re-run by the interpreter and compared. A clean SRM boot is ~130 million blocks. |
+| `ALPHABOX_JIT_SHADOW=1` on a JIT build | The shadow check: the block a production build runs (inline memory probes, probe reuse, pins, exits), which a `JIT_VERIFY` build does not compile, run after the interpreter from the same registers and memory and compared. A clean SRM boot compares ~94 million blocks. `test/tools/shadow_check.sh <binary> <label>` runs it on an SRM boot (at 1 and at 2) and on the oracle, and passes when blocks were compared and none differed; a Windows 2000 boot compares ~790 million ([headless.md](headless.md)). |
 | `ALPHABOX_JIT_FPTEST=1` on that build | The JIT's inline IEEE operations checked over 8.5 million cases. |
 | `alphabox_fptest` (built with every lane; `ctest` runs it) | The interpreter's IEEE and VAX operate instructions without a guest, about 20 million cases: IEEE results and flags against the host FPU in every rounding mode, VAX results against an exact model, hand tables from the manuals, and the same routines as they were at the commit `ALPHABOX_FP_BASELINE` names. Each difference from that baseline must be one of the intended changes listed in `test/fp/fp_test.cpp`. The 21464's paired single (`cpu/AlphaCPU_paired.cpp`), 7 million cases more: each half against the model of its scalar S instruction, the host FPU in every rounding mode, the halves' exceptions ORed; the bit manipulations; every function code's decode, OPCDEC and FEN. |
 | `test/cpu/cpu_oracle.py` | Instruction conformance against the Architecture Reference Manual and the 21264 HRM, no firmware: about 20,000 results from 16,500 cases (integer operate, CMOV, the /V traps, loads and stores, BWX, CIX, MVI, LDx_L/STx_C, branches and jumps, the FIX moves, OPCDEC, CALL_PAL, user mode, the EV8's additions, and the JIT groups), each from the interpreter and from compiled code, on any processor row (`--cpu`). A second per lane (below). |
@@ -404,7 +405,7 @@ and so never traps).
   the skipped words and what follows an instruction the JIT does not
   compile). `--no-blocks` gives the old layout.
 - **The JIT groups** (`jitregs`, `jitbranch`, `jitfault`, `jitint`,
-  `jitllsc`, `jitpal`, `jitmode`, `jitsmc`, `jitmisc`, `jitxlate`;
+  `jitllsc`, `jitpal`, `jitmode`, `jitsmc`, `jitmisc`, `jitcall`, `jitxlate`;
   `test/cpu/jit_cases.py`)
   are shaped for the translator: all case registers live across chained
   exits and helper calls, branches that go one way while a block is

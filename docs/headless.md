@@ -527,6 +527,7 @@ The switches, each for a same-binary A/B or for isolating a fault:
 | --- | --- |
 | `ALPHABOX_JIT_COMPILE_AFTER=<n>` | Interpret a block `n` times before compiling it. The default is 16 (1 on JIT_VERIFY builds). |
 | `ALPHABOX_INTERP=1` | Interpret everything; never compile. The control arm for what compiled code is worth. |
+| `ALPHABOX_JIT_SHADOW=1\|2` | Check the compiled code a production build runs against the interpreter, block by block: the shadow check, below. `2` also empties the data page cache before each compiled pass, so the memory probes' cold paths run. |
 | `ALPHABOX_JIT_NOPFLUSH=0\|2` | `0`: flush the instruction cache on every `IMB`. `2`: the audit, below. |
 | `ALPHABOX_JIT_NOPFLUSH_BREAK=1` | Do not report the processor's own stores to the code-page map, as though a write path had been forgotten. |
 | `ALPHABOX_DPC_KEEP=0` | A data-TB fill empties the page-cache slots of the page it evicts and of the page it inserts, as before. |
@@ -534,10 +535,37 @@ The switches, each for a same-binary A/B or for isolating a fault:
 | `ALPHABOX_JIT_PINLOG=1` | Print each change of pin set, with the share of register accesses the old and the new set cover. |
 | `ALPHABOX_JIT_CHAIN=0` | Compiled blocks never run on into one another, as on a JIT_VERIFY build. |
 | `ALPHABOX_JIT_INLMEM=0` | Every load and store from compiled code calls its helper, as on a JIT_VERIFY build. |
+| `ALPHABOX_JIT_RAS=1` | AArch64: the return stack. A compiled call pushes its return address and a compiled `RET` to it leaves through a host `RET`. Off by default: no gain was resolved ([performance.md](performance.md), "Return prediction"). |
 | `ALPHABOX_JIT_RPCC=0` | `RPCC` calls its helper instead of the generated stub, as on a JIT_VERIFY build. |
+
+At exit each processor of a JIT build prints one line, for example
+`[JIT][CPU0] 23348704237 instructions, 100.0% in compiled code; 3390 blocks
+compiled, 0 not assembled, 0 exits without a link record, 2 code reclaims`.
+The last three are where the engine falls back without the guest noticing:
+a block that could not be assembled stays interpreted, an exit without a
+link record returns to the dispatcher every time, and a reclaim frees all
+compiled code. A `JIT_VERIFY` build does not print it.
 
 Notes on some of them:
 
+- **`ALPHABOX_JIT_SHADOW=1`**, the shadow check, runs every compiled block
+  that can be run twice: first by the interpreter, then, from the same
+  registers and memory, as compiled code, and compares the registers, the
+  floating-point registers, the FPCR, the next PC and the two quadwords at
+  each store. A difference prints `[JIT][SHADOW] MISMATCH` with the block's
+  instruction words (the first 20), and the interpreter's result stands. It
+  is for what a `JIT_VERIFY` build cannot see: there a memory access is a
+  helper call that replays the interpreter's, so the inline probes, probe
+  reuse and the production exits are never compiled. Not compared, and
+  counted at exit: blocks with CALL_PAL, a PALcode instruction, RPCC/RC/RS
+  or LDx_L/STx_C (the `JIT_VERIFY` build checks those); blocks that touch a
+  device, make an unaligned access or store into their own source; blocks
+  the interpreter left by an interrupt or a fault; blocks whose compiled
+  pass bailed; blocks that loaded from memory a device wrote meanwhile
+  ("disturbed": an OHCI controller's HCCA, a DMA transfer). Blocks do not chain, so linked exits and the computed-jump
+  cache are not exercised. One processor only: another's store between the
+  two passes reads as a difference. It is about as slow as a `JIT_VERIFY`
+  build.
 - **`ALPHABOX_JIT_NOPFLUSH=2`** flushes anyway, but reports any block whose
   source changed while the code-page map said nothing had.
   `ALPHABOX_JIT_NOPFLUSH_BREAK=1` exists so that `test/tools/smc_test.sh`

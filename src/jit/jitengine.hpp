@@ -314,6 +314,8 @@ public:
     uint32_t sir, eir, aster, astrr;
     uint32_t regs; // state.r[0]: [cpu + regs] on AArch64, x86's rbx
     uint32_t jit_epoch, jit_ind_base; // CAlphaCPU::m_jit_epoch, m_jit_ind_base
+    // CAlphaCPU::m_jit_ras_top, m_jit_ras and its entry count less one
+    uint32_t jit_ras_top, jit_ras, jit_ras_mask;
     uint32_t llsc_clean; // CAlphaCPU::m_llsc_clean (a u64), cleared by memops
     uint32_t int_resignal; // CAlphaCPU::m_int_resignal (a u64), HW_RET
     // The cycle counter, for the inline RPCC stub. A guest that times
@@ -617,6 +619,29 @@ public:
                            // ASN icache flush)
   void reclaim_code();     // free ALL compiled code once past kReclaimBytes
                            // (cold-path only)
+  // Where the engine fell back to something slower without the guest
+  // noticing, counted for the line each processor prints at exit
+  // (CAlphaCPU::jit_exit_report): blocks compiled; blocks that could not be
+  // assembled or published, which stay interpreted; exits that got no link
+  // record and return to the dispatcher every time; code reclaims.
+  enum { kDegCompiled, kDegNotAssembled, kDegNoExitRec, kDegReclaims, kDegN };
+  uint64_t m_deg[kDegN] = {};
+  // The processor's return stack (CAlphaCPU::m_jit_ras): its entries hold
+  // addresses of compiled code, so a reclaim empties it. `on`: whether the
+  // emitter uses it at all.
+  void set_ras(void *mem, size_t bytes, bool on) {
+    m_ras_mem = mem;
+    m_ras_bytes = bytes;
+    m_ras_on = on;
+    ras_clear();
+  }
+  void ras_clear() {
+    if (m_ras_mem)
+      memset(m_ras_mem, 0xff, m_ras_bytes);
+  }
+  void *m_ras_mem = nullptr;
+  size_t m_ras_bytes = 0;
+  bool m_ras_on = false;
   // flush() can be reached from a compiled IC_FLUSH, so it DEFERS the reclaim
   // (sets m_reclaim_pending); the dispatcher calls this at a safe point (no
   // compiled frame live) to actually free the code.
@@ -972,8 +997,10 @@ private:
   ExitRec *alloc_exit_rec() {
     if (m_exit_used == kExitChunk) {
       ExitRec *c = alloc_exit_chunk();
-      if (!c)
+      if (!c) {
+        ++m_deg[kDegNoExitRec];
         return nullptr;
+      }
       m_exit_used = 0;
     }
     ExitRec *r = &m_chunk_pool[m_chunk_cur][m_exit_used++];

@@ -136,6 +136,7 @@ void CAlphaCPU::run() {
     m_tick.start(start_time);
     cc_last_sync = host_ticks();
     cc_bound_reset(); // until its first tick, nothing to keep to
+    m_icount_before_reset += state.instruction_count; // jit_exit_report
     state.instruction_count = 0;
 
   } catch (CException &e) {
@@ -860,6 +861,7 @@ void CAlphaCPU::init() {
   if (!m_jit) {
     m_jit = new CJitEngine((int)state.iProcNum, &m_jit_epoch);
     m_jit_ind_base = m_jit->ind_cache_base();
+    m_jit->set_ras(m_jit_ras, sizeof(m_jit_ras), jit_ras_wanted());
     m_jit->set_cpu_identity(m_model->amask, m_model->implver,
                             m_model->ext |
                                 (m_ev8n ? CJitEngine::kExtNative8 : 0));
@@ -966,6 +968,9 @@ void CAlphaCPU::init() {
     o.llsc_clean = (uint32_t)((char *)&m_llsc_clean - (char *)this);
     o.int_resignal = (uint32_t)((char *)&m_int_resignal - (char *)this);
     o.jit_ind_base = (uint32_t)((char *)&m_jit_ind_base - (char *)this);
+    o.jit_ras_top = (uint32_t)((char *)&m_jit_ras_top - (char *)this);
+    o.jit_ras = (uint32_t)((char *)&m_jit_ras[0] - (char *)this);
+    o.jit_ras_mask = kJitRas - 1;
 #if defined(__aarch64__)
     // The AArch64 emitter addresses every guest register, shadow bank
     // included, as one load from the cpu pointer, 64-bit or 32-bit: a scaled
@@ -974,7 +979,7 @@ void CAlphaCPU::init() {
     // times slower, while SRM and JIT_VERIFY still pass.
     if (o.regs + 64 * 8 > 16380 || o.jit_epoch > 32760 ||
         o.jit_ind_base > 32760 || o.llsc_clean > 32760 ||
-        o.int_resignal > 32760) {
+        o.jit_ras_top > 16380 || o.jit_ras > 32760 || o.int_resignal > 32760) {
       printf("%%CPU-F-JITLAYOUT: state.r at %u is out of reach of compiled "
              "code; CAlphaCPU's layout needs fixing\n",
              o.regs);
@@ -1321,6 +1326,10 @@ CAlphaCPU::~CAlphaCPU() {
   stop_threads();
   dump_ic_flush_pcs();
   quiesce_report();
+#ifdef ES40_JIT
+  jit_exit_report();
+  jit_shadow_report();
+#endif
 #ifdef JIT_STATS
   dump_device_pages();
 #endif

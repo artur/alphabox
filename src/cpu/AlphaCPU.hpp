@@ -1038,6 +1038,18 @@ public:
   // pointer and needs no register of its own for them.
   u64 m_jit_epoch = 0;
   void *m_jit_ind_base = nullptr;
+  // The return stack of the AArch64 emitter (jitemit_a64.hpp, "Return
+  // prediction"): a compiled JSR or BSR pushes the guest return address,
+  // with the mode, and the host address of the code that continues there; a
+  // compiled RET whose target is the top entry's returns to it with a host
+  // RET, which the host predicts. Emptied whenever compiled code is freed.
+  struct JitRas {
+    u64 key;    // guest return PC | mode; ~0: empty
+    void *host; // the call site's landing code
+  };
+  static constexpr unsigned kJitRas = 16; // a power of two
+  u32 m_jit_ras_top = 0;
+  JitRas m_jit_ras[kJitRas];
   int m_dbg_dump_seen = 0;
   void dbg_dump_state();
   void trace_icprobe(int i, u64 va);
@@ -1158,6 +1170,25 @@ public:
   u64 m_jit_slog_success[64]; // STx_C outcome (1/0) the interp pass got; 1 for
                               // ordinary stores
 #endif
+  // ALPHABOX_JIT_SHADOW (jit_shadow_block): the production-shape block
+  // checked against the interpreter. What was compared and what was not.
+  enum {
+    kShCompared,
+    kShBad,
+    kShOps,
+    kShMem,
+    kShDiverted,
+    kShBailed,
+    kShDisturbed,
+    kShN
+  };
+  u64 m_shadow_n[kShN] = {};
+  int jit_shadow_block(void *block, u64 start_virt);
+  void jit_shadow_report();
+  u64 m_jit_native_instr = 0;    // instructions compiled code ran
+  u64 m_icount_before_reset = 0; // state.instruction_count restarts at a reset
+  void jit_exit_report();
+  static bool jit_ras_wanted();
 
   /// The state structure contains all elements that need to be saved to the
   /// statefile
