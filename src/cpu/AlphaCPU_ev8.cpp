@@ -747,7 +747,7 @@ void CAlphaCPU::ev8_hw_st(u32 ins) {
   const u64 v = state.r[REG_1];
   if (pa + bits / 8 <= dram_size) {
     dram_write(dram_ptr, pa, bits, v);
-    note_dram_write(pa);
+    note_dram_write(pa, bits / 8);
   } else {
     sys_write(pa, bits, v);
   }

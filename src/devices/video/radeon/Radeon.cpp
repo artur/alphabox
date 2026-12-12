@@ -319,6 +319,7 @@ static constexpr u32 kRadeonMagic = 0x37354152; // 'RA57'
 
 static constexpr u32 kCpMagic = 0x50435241; // 'ARCP'
 static constexpr u32 k2dMagic = 0x44325241; // 'AR2D'
+static constexpr u32 kPktMagic = 0x4b505241; // 'ARPK'
 
 int CRadeon::save_card_state(FILE *f) {
   // The engine finishes what it was given first: the state file holds no
@@ -351,6 +352,17 @@ int CRadeon::save_card_state(FILE *f) {
   fwrite(&k2dMagic, 4, 1, f);
   fwrite(e, sizeof(e), 1, f);
   fwrite(&eng.dp_cntl, 4, 1, f);
+  // The packet the CP is inside, when the stream stopped in one (a PIO
+  // driver between two stores, a ring pointer published inside a packet):
+  // without it the packet's remaining dwords would be read as headers.
+  if (m_cp.remaining) {
+    const u32 p[5] = {m_cp.header, m_cp.remaining, m_cp.reg, m_cp.reg1,
+                      (u32)m_cp.payload.size()};
+    fwrite(&kPktMagic, 4, 1, f);
+    fwrite(p, sizeof(p), 1, f);
+    if (!m_cp.payload.empty())
+      fwrite(m_cp.payload.data(), 4, m_cp.payload.size(), f);
+  }
   return 0;
 }
 
@@ -422,13 +434,36 @@ int CRadeon::restore_card_state(FILE *f) {
   } else {
     fseek(f, at2, SEEK_SET);
   }
+  // The packet in flight, absent when the CP was between packets.
+  m_cp_restored = cp_parser{};
+  const long at3 = ftell(f);
+  u32 p[5];
+  if (fread(&m, 4, 1, f) == 1 && m == kPktMagic) {
+    // A count is 14 bits: a packet holds at most 0x4000 dwords.
+    if (fread(p, sizeof(p), 1, f) != 1 || p[1] > 0x4000 || p[4] > 0x4000) {
+      printf("%s: Radeon packet block does not match!\n", devid_string);
+      return -1;
+    }
+    m_cp_restored.header = p[0];
+    m_cp_restored.remaining = p[1];
+    m_cp_restored.reg = p[2];
+    m_cp_restored.reg1 = p[3];
+    m_cp_restored.payload.resize(p[4]);
+    if (p[4] && fread(m_cp_restored.payload.data(), 4, p[4], f) != p[4]) {
+      printf("%s: Radeon packet block is cut short!\n", devid_string);
+      return -1;
+    }
+  } else {
+    fseek(f, at3, SEEK_SET);
+  }
   return 0;
 }
 
 void CRadeon::post_restore() {
   engine_reset();
   overlay_latch();
-  m_cp = cp_parser{};
+  m_cp = std::move(m_cp_restored); // idle, unless the file held a packet
+  m_cp_restored = cp_parser{};
   {
     // the PLL runs on the dividers it was left with
     std::lock_guard<std::mutex> l(m_clk_mx);

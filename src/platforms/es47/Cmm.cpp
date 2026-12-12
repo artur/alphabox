@@ -29,6 +29,7 @@
 #include "Cmm.hpp"
 #include "Ev7.hpp"
 #include "Marvel.hpp"
+#include "ReplaceFile.hpp"
 #include "Serial.hpp"
 #include "System.hpp"
 #include "Topology.hpp"
@@ -764,23 +765,24 @@ void CEs47Cmm::nvram_load() {
 }
 
 void CEs47Cmm::nvram_save() {
-  FILE *f = fopen(m_nvram_file.c_str(), "wb");
-  if (!f) {
-    printf("%%MVL-W-CMM: cannot write the console NVRAM to %s.\n",
-           m_nvram_file.c_str());
-    return;
-  }
-  fwrite(m_nvram.data(), 1, kNvramSize, f);
+  // The whole file, then in the old one's place: a save that fails or is
+  // cut short must not leave the console's settings blank (replace_file).
+  std::vector<u8> out(m_nvram.data(), m_nvram.data() + kNvramSize);
   for (auto &mod : m_modules) {
     if (mod.second.mem.empty())
       continue;
     u8 key[4];
     put32(key, mod.first);
-    fwrite(key, 1, 4, f);
-    for (u32 p = 0; p < 2; p++)
-      fwrite(&mod.second.mem[area(p) + A_TOY_NV - kMemBase], 1, kToyNvSize, f);
+    out.insert(out.end(), key, key + 4);
+    for (u32 p = 0; p < 2; p++) {
+      const u8 *toy = &mod.second.mem[area(p) + A_TOY_NV - kMemBase];
+      out.insert(out.end(), toy, toy + kToyNvSize);
+    }
   }
-  fclose(f);
+  if (!replace_file(m_nvram_file, out.data(), out.size()))
+    printf("%%MVL-W-CMM: cannot write the console NVRAM to %s; the file is "
+           "as it was.\n",
+           m_nvram_file.c_str());
 }
 
 /**

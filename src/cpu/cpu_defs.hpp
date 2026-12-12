@@ -757,7 +757,7 @@ inline u64 fsqrt64(u64 asig, s32 exp) {
 #define WRITE_PHYS(data, size)                                                 \
   if (phys_address < dram_size) {                                              \
     dram_write(dram_ptr, phys_address, size, data);                            \
-    note_dram_write(phys_address);                                             \
+    note_dram_write(phys_address, (size) / 8);                                 \
   } else                                                                       \
     sys_write(phys_address, size, data);
 
@@ -778,7 +778,7 @@ inline u64 fsqrt64(u64 asig, s32 exp) {
   } else {                                                                     \
     if (phys_address < dram_size) {                                            \
       dram_write(dram_ptr, phys_address, size, src);                           \
-      note_dram_write(phys_address);                                           \
+      note_dram_write(phys_address, (size) / 8);                               \
     } else                                                                     \
       sys_write(phys_address, size, src);                                      \
   }

@@ -69,7 +69,10 @@ void CIsp1040::run_request_queue() {
   state.queue_pending = false;
 
   for (int n = 0; n < ISP_QUEUE_SLICE; n++) {
-    if (!state.request_length || state.request_out == state.request_in)
+    // The in pointer is the driver's word; one at or past the ring's length
+    // is taken round it (isp_ring_index), where the out pointer can meet it.
+    if (!isp_ring_pending(state.request_out, state.request_in,
+                          state.request_length))
       return; // nothing queued
     // A response ring with one free entry is full: the request waits until
     // the driver has taken some (it says so by moving its out pointer), in
@@ -92,7 +95,8 @@ void CIsp1040::run_request_queue() {
     execute_entry(address, entry);
   }
 
-  state.queue_pending = state.request_out != state.request_in;
+  state.queue_pending = isp_ring_pending(state.request_out, state.request_in,
+                                         state.request_length);
   if (state.queue_pending)
     myWake.notify_all();
 }

@@ -920,10 +920,18 @@ public:
   }
   /// A store landed in DRAM at phys: tell the map, so that the next IMB
   /// knows whether it has work.
-  inline void note_dram_write(u64 phys) {
-    if (m_code_map && !m_nopflush_break)
+  /// `bytes` is the store's size: an unaligned store does not trap here
+  /// (docs/cpu-fidelity.md), so it may end in the next 256-byte line, or
+  /// the next page of a granularity-hint mapping, and that one may hold
+  /// compiled code where the first does not.
+  inline void note_dram_write(u64 phys, unsigned bytes = 1) {
+    if (m_code_map && !m_nopflush_break) {
       m_code_map->note_write(phys);
-    cSystem->cpu_note_store_watch((int)state.iProcNum, phys, false);
+      const u64 last = phys + bytes - 1;
+      if ((phys ^ last) >> CCodePageMap::kLineShift)
+        m_code_map->note_write(last);
+    }
+    cSystem->cpu_note_store_watch((int)state.iProcNum, phys, false, bytes);
   }
   /// A page became a code page after this processor had already cached it
   /// as inline-writable. Drop those cached translations; the refill will

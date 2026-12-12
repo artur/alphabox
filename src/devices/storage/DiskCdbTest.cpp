@@ -43,6 +43,7 @@
 #include "StdAfx.hpp"
 #include "Sym53C8xx.hpp"
 #include "System.hpp"
+#include "UsbStorage.hpp"
 
 #include "Sym53C8xxRegs.hpp"
 
@@ -606,6 +607,111 @@ void t_atapi(CSystem *sys, CConfigurator *root) {
   check(bad.cc() && d->sense_key() == 5,
         "READ(10) past the end: CHECK CONDITION, sense key readable",
         "%s key %d", bad.why().c_str(), d->sense_key());
+}
+
+/// The Bulk-Only Transport in front of a disk (CUsbStorage), driven as a
+/// host controller drives it: the lengths a CBW declares against what the
+/// command moves.
+void t_usb_storage(CSystem *sys, CConfigurator *root) {
+  group("usb storage");
+  make_image(path("usb.img"), 2048, 512);
+  CConfigurator *c = node(root, "usb9", "cdbtest", "");
+  CCdbTestAdapter *a = new CCdbTestAdapter(c, sys);
+  CConfigurator *dc =
+      node(c, "disk0.0", "file", "file=\"" + path("usb.img") + "\";");
+  CDisk *d = new CDiskFile(dc, sys, a, 0, 0);
+  CUsbStorage *u = new CUsbStorage(new CSCSIBus(c, sys), d);
+
+  auto configure = [&]() {
+    u8 setup[8] = {0x00, 9, 1, 0, 0, 0, 0, 0}; // SET_CONFIGURATION(1)
+    int n = 8;
+    u->transfer(CUsbDevice::PID_SETUP, 0, setup, n);
+    u8 none[1];
+    n = 0;
+    u->transfer(CUsbDevice::PID_IN, 0, none, n);
+  };
+  auto cbw = [&](u32 tag, u32 length, bool in, std::vector<u8> cdb) {
+    u8 b[31] = {0x55, 0x53, 0x42, 0x43};
+    for (int i = 0; i < 4; i++) {
+      b[4 + i] = u8(tag >> (8 * i));
+      b[8 + i] = u8(length >> (8 * i));
+    }
+    b[12] = in ? 0x80 : 0;
+    b[14] = u8(cdb.size());
+    memcpy(b + 15, cdb.data(), cdb.size());
+    int n = 31;
+    return u->transfer(CUsbDevice::PID_OUT, 2, b, n);
+  };
+  // The status wrapper: its status byte, or -1; `residue` as it says.
+  auto csw = [&](u32 tag, u32 *residue) {
+    u8 b[64];
+    int n = 64;
+    if (u->transfer(CUsbDevice::PID_IN, 1, b, n) != CUsbDevice::USB_ACK ||
+        n != 13 || b[0] != 0x55 || b[1] != 0x53 || b[2] != 0x42 ||
+        b[3] != 0x53 ||
+        (u32(b[4]) | u32(b[5]) << 8 | u32(b[6]) << 16 | u32(b[7]) << 24) != tag)
+      return -1;
+    *residue = u32(b[8]) | u32(b[9]) << 8 | u32(b[10]) << 16 | u32(b[11]) << 24;
+    return int(b[12]);
+  };
+  configure();
+
+  // An ordinary READ(10) of two blocks.
+  u32 res = 0;
+  cbw(1, 1024, true, {0x28, 0, 0, 0, 0, 7, 0, 0, 2, 0});
+  std::vector<u8> got;
+  for (int i = 0; i < 16; i++) {
+    u8 b[64];
+    int n = 64;
+    u->transfer(CUsbDevice::PID_IN, 1, b, n);
+    got.insert(got.end(), b, b + n);
+  }
+  check(got.size() == 1024 && blocks_ok(got, 7, 2, 512) && csw(1, &res) == 0 &&
+            res == 0,
+        "READ(10) of two blocks", "%zu bytes, residue %u", got.size(), res);
+
+  // A CBW that declares 2 GB of data out for a command that takes none:
+  // the data is swallowed. The length left was taken as an int, negative
+  // here, and the bytes "appended" with it.
+  cbw(2, 0x80000000u, false, {0x00, 0, 0, 0, 0, 0});
+  bool acked = true;
+  for (int i = 0; i < 8; i++) {
+    u8 b[64] = {};
+    int n = 64;
+    acked &= u->transfer(CUsbDevice::PID_OUT, 2, b, n) == CUsbDevice::USB_ACK;
+  }
+  check(acked, "a CBW declaring 2 GB out: its data is swallowed");
+  u->reset(); // the host gives up on the other 2 GB
+  configure();
+  cbw(3, 0, false, {0x00, 0, 0, 0, 0, 0});
+  check(csw(3, &res) == 0 && res == 0, "and the device answers after a reset",
+        "residue %u", res);
+
+  // A CDB that reads more than the CBW allows: the host gets what it asked
+  // for and a phase error; the rest is not read from the disk.
+  cbw(4, 512, true, {0x28, 0, 0, 0, 0, 20, 0, 0, 64, 0});
+  got.clear();
+  for (int i = 0; i < 8; i++) {
+    u8 b[64];
+    int n = 64;
+    u->transfer(CUsbDevice::PID_IN, 1, b, n);
+    got.insert(got.end(), b, b + n);
+  }
+  const int st = csw(4, &res);
+  check(got.size() == 512 && blocks_ok(got, 20, 1, 512) && st == 2,
+        "a READ longer than the CBW: the CBW's bytes and a phase error",
+        "%zu bytes, status %d", got.size(), st);
+  cbw(5, 512, true, {0x28, 0, 0, 0, 0, 30, 0, 0, 1, 0});
+  got.clear();
+  for (int i = 0; i < 8; i++) {
+    u8 b[64];
+    int n = 64;
+    u->transfer(CUsbDevice::PID_IN, 1, b, n);
+    got.insert(got.end(), b, b + n);
+  }
+  check(blocks_ok(got, 30, 1, 512) && csw(5, &res) == 0,
+        "and the next command runs");
+  remove(path("usb.img").c_str());
 }
 
 /// DISK-12 and DISK-13: selections nobody answers.
@@ -1614,6 +1720,7 @@ void t_sym_pci_reset(SymRig &s) {
   check(s.r32(R_SCRATCHA) == 0 && s.r32(R_DSP) == 0,
         "after a PCI reset the registers are cleared and SCRIPTS stopped",
         "scratcha %08x dsp %08x", s.r32(R_SCRATCHA), s.r32(R_DSP));
+  s.sym->config_write(0, 0x04, 16, 0x0007); // the reset cleared the command
 }
 
 /// SYM-07: a WAIT RESELECT ended by an abort does not come back on SIGP.
@@ -1652,6 +1759,7 @@ void t_sym_wait_reselect(SymRig &s) {
         "istat %02x dstat %02x dsp %08x loop %08x", istat, dstat, dsp, loop);
   s.r8(R_CTEST2);
   s.sym->ResetPCI(); // stop the loop
+  s.sym->config_write(0, 0x04, 16, 0x0007); // the reset cleared the command
 }
 
 /// SYM-10: SFBR takes the first byte received, never a byte sent.
@@ -1863,6 +1971,10 @@ int main_cdbtest(int argc, char **argv) {
   sys->WriteMem(U64(0x80180000100), 64, 0x3ff00000, nullptr); // WSM0
   sys->WriteMem(U64(0x80180000200), 64, 0, nullptr);          // TBA0
   sys->WriteMem(U64(0x80180000000), 64, 1, nullptr);          // WSBA0
+  // What a console does before it uses the chip: I/O, memory and Bus Master
+  // Enable. A function with the last clear masters nothing (06e9833), and
+  // every SCRIPTS check fetched its program as all-ones.
+  sr.sym->config_write(0, 0x04, 16, 0x0007);
   sr.sym->start_threads();
 
   Rig r;
@@ -1884,6 +1996,7 @@ int main_cdbtest(int argc, char **argv) {
   t_ram(r);
   t_messages(r);
   t_atapi(sys, root);
+  t_usb_storage(sys, root);
   t_selection(r);
   t_bad_messages(r);
   t_lba_wrap(r);

@@ -282,4 +282,17 @@
 // Status flags.
 #define ISP_STATUS_FLAG_SENSE_VALID 0x0200
 
+/// A ring pointer as the adapter uses it: the driver's word, taken round a
+/// ring of `length` entries. A pointer at or past the length would never be
+/// met by one that is advanced modulo the length.
+inline unsigned isp_ring_index(unsigned pointer, unsigned length) {
+  return length ? pointer % length : 0;
+}
+
+/// Are there entries between the adapter's out pointer and the driver's in
+/// pointer of a request ring?
+inline bool isp_ring_pending(unsigned out, unsigned in, unsigned length) {
+  return length && isp_ring_index(out, length) != isp_ring_index(in, length);
+}
+
 #endif // !defined(INCLUDED_ISP1040REGS_H_)

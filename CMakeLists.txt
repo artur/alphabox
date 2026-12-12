@@ -560,6 +560,17 @@ target_include_directories(irqlines_test PRIVATE src/system)
 target_link_libraries(irqlines_test Threads::Threads)
 add_test(NAME irqlines COMMAND irqlines_test)
 
+# The ISP1040's request ring pointers (Isp1040Regs.hpp).
+add_executable(ispring_test test/unit/ispring_test.cpp)
+target_include_directories(ispring_test PRIVATE src/devices/pci/isp1040)
+add_test(NAME ispring COMMAND ispring_test)
+
+# A file replaced all or nothing (ReplaceFile.hpp), as the Marvel boards'
+# console NVRAM is saved.
+add_executable(replacefile_test test/unit/replacefile_test.cpp)
+target_include_directories(replacefile_test PRIVATE src/common)
+add_test(NAME replacefile COMMAND replacefile_test)
+
 # The start hand-off through an EV7's RBOX_SCRATCH1 (StartHandoff.hpp): the
 # console's start of a secondary against a secondary the host holds up.
 add_executable(start_handoff_test test/unit/start_handoff_test.cpp)

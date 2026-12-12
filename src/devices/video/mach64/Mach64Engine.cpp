@@ -125,8 +125,15 @@ void CMach64::engine_write8(u32 reg, u8 val) {
   // A rectangle starts now; one with a host source waits for its data.
   auto start_rect = [this]() {
     engine_start_rect();
-    if ((r.dst_height_width & 0x7ff) && (r.dst_height_width & 0x7ff0000) &&
-        (r.dp_src & 7) != SRC_HOST && ((r.dp_src >> 8) & 7) != SRC_HOST &&
+    // The fields engine_start_rect latched, 13 bits each: tested as 11, a
+    // rectangle 2048 or 4096 wide or high was never drawn.
+    if (!accel.dst_width || !accel.dst_height) {
+      // Nothing to draw, and no host data to wait for: left busy, the
+      // next host-data write that no command owns would run this one.
+      accel.busy = false;
+      return;
+    }
+    if ((r.dp_src & 7) != SRC_HOST && ((r.dp_src >> 8) & 7) != SRC_HOST &&
         ((r.dp_src >> 16) & 3) != MONO_SRC_HOST)
       engine_run(0, -1);
   };
@@ -449,7 +456,9 @@ void CMach64::engine_write8(u32 reg, u8 val) {
     break;
   default:
     if ((reg & 0x3ff) >= HOST_DATA0 && (reg & 0x3ff) <= HOST_DATA_LAST)
-      engine_run(val, 8);
+      // MSB-first monochrome data is read from bit 31 down (engine_write32
+      // swaps a dword for that): a byte of it goes at the top.
+      engine_run(host_mono_msb_first() ? u32(val) << 24 : val, 8);
     else if (has_3d_regs()) // the trailing edge, Z, texture, interpolators
       lane_set(r.gt[(reg & 0x3fc) >> 2], reg, val);
     break;
@@ -463,7 +472,12 @@ void CMach64::engine_write16(u32 reg, u16 val) {
   // host pixel.
   if (((reg & 2) || accel.source_host) && reg >= HOST_DATA0 &&
       reg <= HOST_DATA_LAST) {
-    engine_run(val, 16);
+    // The stream's first byte is the word's low one; MSB-first monochrome
+    // data is read from bit 31 down.
+    if (host_mono_msb_first())
+      engine_run((u32(val & 0xff) << 24) | (u32(val >> 8) << 16), 16);
+    else
+      engine_run(val, 16);
     return;
   }
   switch (reg) {

@@ -247,17 +247,30 @@ void CUsbStorage::command(const u8 *cbw) {
 
   switch (scsi_get_phase(0)) {
   case SCSI_PHASE_DATA_IN:
-    while (scsi_get_phase(0) == SCSI_PHASE_DATA_IN) {
-      const size_t n = scsi_expected_xfer(0);
-      const u8 *p = (const u8 *)scsi_xfer_ptr(0, n);
-      m_buf.insert(m_buf.end(), p, p + n);
-      scsi_xfer_done(0);
-    }
-    finish();
-    if (!host_in || m_buf.size() > m_expected) {
-      // The host asked for less (or for the other direction): phase error.
-      m_status = CSW_PHASE_ERROR;
-      m_buf.resize(host_in ? m_expected : 0);
+    // The disk's answer, no further than the host will take: what a CDB
+    // asks for beyond the CBW's length (or for a host that sends) is never
+    // read from the disk, let alone held.
+    {
+      const size_t limit = host_in ? m_expected : 0;
+      bool over = false;
+      while (scsi_get_phase(0) == SCSI_PHASE_DATA_IN) {
+        const size_t n = scsi_expected_xfer(0);
+        if (n > limit - m_buf.size()) {
+          over = true;
+          if (limit > m_buf.size()) {
+            const u8 *p = (const u8 *)scsi_xfer_ptr(0, n);
+            m_buf.insert(m_buf.end(), p, p + (limit - m_buf.size()));
+          }
+          scsi_bus[0]->release_bus();
+          break;
+        }
+        const u8 *p = (const u8 *)scsi_xfer_ptr(0, n);
+        m_buf.insert(m_buf.end(), p, p + n);
+        scsi_xfer_done(0);
+      }
+      finish();
+      if (over) // the host asked for less (or the other way): phase error
+        m_status = CSW_PHASE_ERROR;
     }
     m_stage = host_in && m_expected    ? BOT_DATA_IN
               : !host_in && m_expected ? BOT_DATA_OUT
@@ -328,8 +341,12 @@ CUsbDevice::Result CUsbStorage::data_out(int ep, const u8 *buf, int len) {
   }
   if (m_stage != BOT_DATA_OUT)
     return USB_STALL;
-  const int n = std::min(len, (int)(m_expected - m_moved));
-  m_buf.insert(m_buf.end(), buf, buf + n);
+  // Both as unsigned: a CBW may declare 2 GB or more, and the remainder
+  // as an int would be negative. Data nothing will take (the command has
+  // failed already, or has no data-out stage) is counted and dropped.
+  const u32 n = std::min<u32>(len > 0 ? (u32)len : 0, m_expected - m_moved);
+  if (scsi_get_phase(0) == SCSI_PHASE_DATA_OUT)
+    m_buf.insert(m_buf.end(), buf, buf + n);
   m_moved += n;
   if (m_moved < m_expected)
     return USB_ACK;

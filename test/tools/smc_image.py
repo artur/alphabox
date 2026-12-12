@@ -27,7 +27,8 @@ import sys
 
 OP_CALL_PAL = 0x00
 OP_LDA, OP_LDAH = 0x08, 0x09
-OP_STL = 0x2C
+OP_STL, OP_STQ = 0x2C, 0x2D
+OP_INTS, F_SLL = 0x12, 0x39
 OP_INTA, OP_INTL = 0x10, 0x11
 OP_BR, OP_BEQ, OP_BNE = 0x30, 0x39, 0x3D
 F_ADDQ, F_SUBQ, F_XOR, F_BIS = 0x20, 0x29, 0x40, 0x20
@@ -55,7 +56,7 @@ def call_pal(func):
     return (OP_CALL_PAL << 26) | (func & 0x3FFFFFF)
 
 
-def build_code(iterations, body):
+def build_code(iterations, body, unaligned=False):
     """The image, as instruction words.
 
     Word 0 leaves the address of word 1 in r2, which is how the patch finds
@@ -78,6 +79,12 @@ def build_code(iterations, body):
     original word counts and the patched one does nothing, so one stale turn
     out of two thousand is enough to report failure.
     """
+    # --unaligned: the patch is one unaligned STQ that starts in the last
+    # word of a 256-byte line holding no code and ends in the first word of
+    # the next, the loop's. The emulator does not trap unaligned stores
+    # (docs/cpu-fidelity.md), so the store must be reported for both lines.
+    # A line of padding nothing executes comes before the loop, which starts
+    # on a line boundary of the image (loaded page-aligned by the console).
     if body < 5:
         sys.exit("the loop body holds the flag store, an operate, a decrement "
                  "and a branch")
@@ -88,6 +95,9 @@ def build_code(iterations, body):
     code.append(memfmt(OP_LDA, 3, 31, 0x111))
     code.append(memfmt(OP_LDA, 4, 31, 0x222))
     code.append(operate(OP_INTL, 31, 31, F_BIS, 8))  # r8 = 0 (first pass)
+    if unaligned:
+        code.append(branch(OP_BR, 31, 128 - (len(code) + 1)))
+        code += [0] * (128 - len(code))
 
     loop = len(code)
     flag = None
@@ -111,19 +121,42 @@ def build_code(iterations, body):
     # page counts as a write), then rewrite the flag instruction, make it
     # visible, and run the loop again -- long enough to be dispatched as the
     # compiled block it already is.
-    code.append(memfmt(OP_LDA, 8, 31, 1))           # r8 = 1 (second pass)
-    code.append(call_pal(PAL_IMB))
+    if unaligned:
+        # Three passes here. The flush of the settling IMB leaves the block
+        # to be checked against its source words the next time it runs, and
+        # that check would find the patch whatever the map had heard. So
+        # the loop runs once more between the two, and the block is known
+        # good again when the store comes: only the map can condemn it.
+        again = len(code)
+        code[check_br] = branch(OP_BNE, 8, 0)       # r8 != 0: not the first
+        code.append(memfmt(OP_LDA, 8, 31, 1))       # r8 = 1 (second pass)
+        code.append(call_pal(PAL_IMB))
+        code.append(memfmt(OP_LDA, 1, 31, 2000))
+        code.append(branch(OP_BR, 31, loop - (len(code) + 1)))
+        code[check_br] = branch(OP_BNE, 8, len(code) - (check_br + 1))
+        code.append(operate_lit(OP_INTA, 8, 1, F_SUBQ, 9))  # r9 = r8 - 1
+        check_br = len(code)
+        code.append(0)                  # bne r9, check   (filled in below)
+        code.append(memfmt(OP_LDA, 8, 31, 2))       # r8 = 2 (third pass)
+    else:
+        code.append(memfmt(OP_LDA, 8, 31, 1))       # r8 = 1 (second pass)
+        code.append(call_pal(PAL_IMB))
     tail = len(code)
     code.append(0)  # LDAH r7, hi
     code.append(0)  # LDA  r7, lo
-    code.append(memfmt(OP_STL, 7, 2, (flag - HERE) * 4))
+    if unaligned:
+        code.append(operate_lit(OP_INTS, 7, 32, F_SLL, 7))  # the high word
+        code.append(memfmt(OP_STQ, 7, 2, (flag - 1 - HERE) * 4))
+    else:
+        code.append(memfmt(OP_STL, 7, 2, (flag - HERE) * 4))
     code.append(call_pal(PAL_IMB))
     code.append(operate(OP_INTL, 31, 31, F_BIS, 5))  # r5 = 0: count afresh
     code.append(memfmt(OP_LDA, 1, 31, 2000))
     code.append(branch(OP_BR, 31, loop - (len(code) + 1)))
 
     check = len(code)
-    code[check_br] = branch(OP_BNE, 8, check - (check_br + 1))
+    code[check_br] = branch(OP_BNE, 9 if unaligned else 8,
+                            check - (check_br + 1))
     halt_from = len(code)
     code.append(0)                      # beq r5, halt  (filled in below)
     code.append(branch(OP_BR, 31, -1))  # r5 != 0: a stale turn; spin here
@@ -171,9 +204,12 @@ def main():
     ap.add_argument("--size", type=int, default=1474560, help="image bytes")
     ap.add_argument("--disasm", action="store_true",
                     help="print the words and what they are")
+    ap.add_argument("--unaligned", action="store_true",
+                    help="patch with an unaligned STQ that crosses from a "
+                         "256-byte line without code into the loop's")
     args = ap.parse_args()
 
-    code = build_code(args.iterations, args.body)
+    code = build_code(args.iterations, args.body, args.unaligned)
     if args.disasm:
         for i, w in enumerate(code):
             print("%3d  %08x" % (i, w))

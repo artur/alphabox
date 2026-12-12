@@ -593,7 +593,7 @@ void CAlphaCPU::tarantula_mem(u32 ins) {
       const u64 d = vt == 31 ? 0 : v.vr[vt][act[k]];
       if (p < dram_size) {
         dram_write(dram_ptr, p, 64, d);
-        note_dram_write(p);
+        note_dram_write(p, 8);
       } else {
         sys_write(p, 64, d);
       }

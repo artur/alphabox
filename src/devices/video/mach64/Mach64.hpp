@@ -335,6 +335,12 @@ protected:
   u32 m_vram_bytes = 0;
   regs_t r;
   accel_t accel;
+  /// A restored state file held a command waiting for host data.
+  bool m_accel_restored = false;
+  /// Host data narrower than a dword is monochrome, first pixel in bit 7.
+  bool host_mono_msb_first() const {
+    return !accel.source_host && !(r.dp_pix_width & mach64::DP_BYTE_PIX_ORDER);
+  }
 
   /// When the drawing engine will have finished what it was given.
   ///

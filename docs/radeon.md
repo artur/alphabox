@@ -620,7 +620,7 @@ engine's thread, and `ALPHABOX_RADEON_SYNC=1`), writes the configuration
 when there is none, and stops a run whose check never ends.
 
 It prints `%RADEON-I-SELFTEST: <check> ok|FAILED` per check and `PASS`
-or `FAIL`. 106 checks:
+or `FAIL`. 107 checks:
 
 | Checks | On | Where |
 | --- | --- | --- |

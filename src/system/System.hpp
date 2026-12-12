@@ -519,14 +519,14 @@ public:
   /// the IDS names another processor's [p. 670] [inference]. The fence
   /// pairs with cpu_arm_watch's: either the store is seen by the arming
   /// processor's read of the line, or the arm is seen here.
-  void cpu_note_store_watch(int by, u64 phys, bool stc) {
+  void cpu_note_store_watch(int by, u64 phys, bool stc, size_t bytes = 1) {
     if (!m_watch_machine)
       return;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     const u32 others =
         m_cpu_watch_flags.load(std::memory_order_relaxed) & ~(1u << by);
     if (others)
-      cpu_watch_hit(phys, 1, others, stc ? WATCH_STC : WATCH_STORE);
+      cpu_watch_hit(phys, bytes, others, stc ? WATCH_STC : WATCH_STORE);
   }
   /// The machine has a processor with LDx_ARM and QUIESCE (RegisterCPU):
   /// only then do stores look at the flags.

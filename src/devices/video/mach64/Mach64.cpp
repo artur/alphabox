@@ -437,11 +437,14 @@ void CMach64::WriteMem_Bar(int func, int bar, u32 address, int dsize,
 }
 
 /**
- * State file: the register file, then the EEPROM. The engine's working
- * state is not saved: a command completes within the write that starts
- * it, and a host-data transfer resumes from its registers.
+ * State file: the register file, then the EEPROM. A command completes
+ * within the write that starts it, except one fed by host data, which
+ * spans the aperture writes that carry it: a save between two of those
+ * adds the engine's working state, so the rest of the data still has a
+ * command to go to. The block is absent otherwise, and from older files.
  **/
 static constexpr u32 kMach64Magic = 0x36344D41; // 'AM64'
+static constexpr u32 kMach64AccelMagic = 0x43414D41; // 'AMAC'
 
 int CMach64::save_card_state(FILE *f) {
   fwrite(&kMach64Magic, sizeof(u32), 1, f);
@@ -452,6 +455,12 @@ int CMach64::save_card_state(FILE *f) {
   fwrite(&sz, sizeof(long), 1, f);
   fwrite(m_eeprom.data, sizeof(m_eeprom.data), 1, f);
   fwrite(&kMach64Magic, sizeof(u32), 1, f);
+  if (accel.busy) {
+    fwrite(&kMach64AccelMagic, sizeof(u32), 1, f);
+    sz = sizeof(accel);
+    fwrite(&sz, sizeof(long), 1, f);
+    fwrite(&accel, sizeof(accel), 1, f);
+  }
   return 0;
 }
 
@@ -477,11 +486,26 @@ int CMach64::restore_card_state(FILE *f) {
     printf("%s: Mach64 end MAGIC does not match!\n", devid_string);
     return -1;
   }
+  // The command in flight, when the save fell inside a host-data transfer.
+  m_accel_restored = false;
+  const long at = ftell(f);
+  if (fread(&m, sizeof(u32), 1, f) == 1 && m == kMach64AccelMagic) {
+    if (fread(&sz, sizeof(long), 1, f) != 1 || sz != (long)sizeof(accel) ||
+        fread(&accel, sizeof(accel), 1, f) != 1) {
+      printf("%s: Mach64 engine block does not match!\n", devid_string);
+      return -1;
+    }
+    m_accel_restored = true;
+  } else {
+    fseek(f, at, SEEK_SET);
+  }
   return 0;
 }
 
 void CMach64::post_restore() {
   update_banks();
-  accel.busy = false;
+  if (!m_accel_restored)
+    accel.busy = false;
+  m_accel_restored = false;
   refresh_direct_aperture();
 }

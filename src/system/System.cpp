@@ -164,7 +164,9 @@ CSystem::~CSystem() {
   for (i = 0; i < iNumMemories; i++)
     free(asMemories[i]);
 
-  free(memory);
+  // As it was allocated: under the hypervisor it is the VM allocator's,
+  // which free() aborts on.
+  free_guest_memory(memory, (size_t)1 << iNumMemoryBits);
   delete m_chipset;
   if (theSystem == this)
     theSystem = nullptr;
@@ -2021,7 +2023,11 @@ bool CSystem::RestoreState(const char *fn) {
   m_irq_lines.set_requests({});
   if (m_state_version >= 4 && !restore_irq_lines(f))
     FAILURE(Runtime, "State file is damaged in the interrupt lines");
-  m_cpu_lock_flags = (u32)state.cpu_lock_flags.load() & 0xf;
+  // No processor holds a lock after a restore: the value its LDx_L read
+  // and the line's sequence number are not in the file, and a STx_C that
+  // fails is one the guest repeats (the architecture lets any fail).
+  state.cpu_lock_flags = 0;
+  m_cpu_lock_flags = 0;
   // Not in the file: every watch (LDx_ARM) is clear after a restore, a
   // wake-up the IDS allows [21464 IDS Rev 1.1k, PDF pp. 670, 674].
   m_cpu_watch_flags.store(0);

@@ -1897,8 +1897,9 @@ int CAlphaCPU::jit_write(CAlphaCPU *cpu, u64 va, int size_bits, u64 value) {
 
   if (phys < cpu->dram_size) {
     dram_write(cpu->dram_ptr, phys, size_bits, value);
-    cpu->note_dram_write(phys); // compiled code never writes a code page
-                                // inline, so its stores land here
+    // Compiled code never writes a code page inline, so its stores land
+    // here.
+    cpu->note_dram_write(phys, size_bits / 8);
   } else if (dpc.host_base)     // device memory offered for direct access
     dram_write((char *)dpc.host_base, phys & U64(0x1FFF), size_bits, value);
   else {
@@ -1946,7 +1947,8 @@ int CAlphaCPU::jit_write_phys(CAlphaCPU *cpu, u64 phys, int size_bits,
 #endif
   }
   dram_write(cpu->dram_ptr, phys, size_bits, value);
-  cpu->note_dram_write(phys); // HW_ST can land on a code page too
+  // HW_ST can land on a code page too.
+  cpu->note_dram_write(phys, size_bits / 8);
   return 0;
 }
 

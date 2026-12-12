@@ -1103,6 +1103,30 @@ bool CRadeon::selftest() {
   sync();
   selftest_overlay(report, dir);
 
+  // A state file written with the CP inside a packet holds the packet:
+  // its remaining dwords are data after the restore, not headers.
+  {
+    wr(0x15e0, 0);
+    wr(0x15e4, 0);
+    wr(0x15e8, 0);
+    cp({pkt0(0x15e0, 3), 0x1212});
+    sync();
+    bool restored = false;
+    if (FILE *f = tmpfile()) {
+      save_card_state(f);
+      rewind(f);
+      m_cp = cp_parser{};
+      restored = restore_card_state(f) == 0;
+      post_restore();
+      fclose(f);
+    }
+    cp({0x3434, 0x5656});
+    sync();
+    report("CP: a packet goes on after a state file's restore",
+           restored && rd(0x15e0) == 0x1212 && rd(0x15e4) == 0x3434 &&
+               rd(0x15e8) == 0x5656);
+  }
+
   // ----------------------------------------------------------------------
   // put the card back
   sync();

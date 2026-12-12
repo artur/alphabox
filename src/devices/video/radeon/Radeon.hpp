@@ -417,6 +417,7 @@ protected:
     std::vector<u32> payload;
   };
   cp_parser m_cp;
+  cp_parser m_cp_restored; ///< a state file's packet in flight, if any
   /// The 3D engine, the generation's (built in init() from the chip row).
   std::unique_ptr<CRadeonEngine3D> m_3d;
   /// The 2D scaler's palette, which LOAD_PALETTE loads (the scaler is not

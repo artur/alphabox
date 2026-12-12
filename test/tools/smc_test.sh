@@ -32,7 +32,16 @@
 #                the tracking and the report appears, fix it and it is
 #                silent. It is the instrument to run a real guest under.
 #
-# Exit status 0 only if all four behave as they must.
+# Then two arms on a second image (smc_image.py --unaligned), whose patch is
+# one unaligned STQ that starts in a 256-byte line holding no code and ends
+# in the loop's line. The emulator does not trap unaligned stores, so the
+# processor must report both ends of one:
+#
+#   NOPFLUSH=1   must halt
+#   NOPFLUSH=2   the audit, stores reported as usual: must halt and stay
+#                SILENT. A report here is a store the map did not hear of.
+#
+# Exit status 0 only if all six behave as they must.
 set -u
 export LC_ALL=C
 T=$(cd "$(dirname "$0")" && pwd)
@@ -50,13 +59,17 @@ rm -rf "$D"; mkdir -p "$D"
 IMG=$D/smc.img
 python3 "$T/smc_image.py" "$IMG" > "$D/image.txt" || exit 2
 sed 's/^/  /' "$D/image.txt"
+IMGU=$D/smc-unaligned.img
+python3 "$T/smc_image.py" --unaligned "$IMGU" > "$D/image-unaligned.txt" || exit 2
+sed 's/^/  /' "$D/image-unaligned.txt"
+FL=$IMG
 
 # One arm: boot the image and say whether the guest halted.
 arm() {
   local tag=$1 port=$2; shift 2
   local start end secs
   start=$(python3 -c 'import time; print(time.time())')
-  env "$@" PORT=$port ALPHABOX_WORK=$WORK FLOPPY="$IMG" EXIT_ON_HALT=1 \
+  env "$@" PORT=$port ALPHABOX_WORK=$WORK FLOPPY="$FL" EXIT_ON_HALT=1 \
     CMDS="boot dva0" AFTER=wait-exit CMD_TIMEOUT=$HANG_S \
     bash "$T/srm_probe.sh" "$BIN" "$LABEL-$tag" $((HANG_S + 60)) \
     > "$D/$tag.log" 2>&1
@@ -76,6 +89,11 @@ r4=$(arm audit   $((PORT + 3)) ALPHABOX_JIT_NOPFLUSH=2 ALPHABOX_JIT_NOPFLUSH_BRE
 # srm_probe keeps the emulator's own output in its run directory.
 n_audit=$(grep -ac "NOPFLUSH AUDIT" "$WORK/runs/probe-$LABEL-audit/alphabox.out" 2>/dev/null | head -1)
 n_audit=${n_audit:-0}
+FL=$IMGU
+r5=$(arm uskipped $((PORT + 4)) ALPHABOX_JIT_NOPFLUSH=1)
+r6=$(arm uaudit   $((PORT + 5)) ALPHABOX_JIT_NOPFLUSH=2)
+n_uaudit=$(grep -ac "NOPFLUSH AUDIT" "$WORK/runs/probe-$LABEL-uaudit/alphabox.out" 2>/dev/null | head -1)
+n_uaudit=${n_uaudit:-0}
 
 check() { # <what must happen> <result> <description>
   case "$2" in
@@ -97,6 +115,14 @@ if [ "$n_audit" -gt 0 ]; then
 else
   printf "  %-34s %-22s *** FAIL (expected a report) ***\n" \
          "... and it reported it" "silent"; ok=1
+fi
+check halt "$r5" "unaligned store, flush skipped"
+check halt "$r6" "unaligned store, the audit"
+if [ "$n_uaudit" = 0 ]; then
+  printf "  %-34s %-22s ok\n" "... and it had nothing to report" "silent"
+else
+  printf "  %-34s %-22s *** FAIL (expected silence) ***\n" \
+         "... and it had nothing to report" "$n_uaudit time(s)"; ok=1
 fi
 [ $ok = 0 ] && echo "  SMC: PASS" || echo "  SMC: FAIL"
 exit $ok

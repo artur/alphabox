@@ -226,7 +226,10 @@ result. `test/tools/video_selftest.sh` runs the three with an empty option
 ROM, no guest and no firmware.
 
 - Mach64: colour host data for a rectangle, as a byte (no pixel at 16 bpp:
-  the rectangle waits), a word at either half of the register, longwords.
+  the rectangle waits), a word at either half of the register, longwords;
+  the same rectangle carried on after a state file's restore; monochrome
+  host data, MSB first, as bytes and as a word at either half; a fill 2048
+  pixels wide; an empty rectangle with a host source.
 - Permedia 2: a trapezoid whose edges lie two thousand million pixels to
   either side of the scissor ends at once and fills the scissor only; the
   colour DDA reaches the scissor with the value a pixel a step gives it.
@@ -243,7 +246,7 @@ It prints `%MACH64-I-SELFTEST`, `%PERMEDIA2-I-SELFTEST` and
 At the end of the `radeon` card's start-up, before the machine runs, it
 drives the 2D engine, the command processor, the cursor and the 3D engine
 through the MMIO BAR and the CP ring. Each result is compared with a
-software reference (106 checks, [radeon.md](radeon.md)), and the card's
+software reference (107 checks, [radeon.md](radeon.md)), and the card's
 registers and VRAM are put back afterwards.
 
 - It prints `%RADEON-I-SELFTEST` lines.

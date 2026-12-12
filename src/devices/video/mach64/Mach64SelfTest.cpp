@@ -78,6 +78,85 @@ void CMach64::selftest() {
   t.say("the last pixel ends it", !accel.busy && px(3, 1) == 0x8888 &&
                                       !px(4, 0) && !px(0, 2));
 
+  // A state file written between two host-data writes holds the command,
+  // so the data that follows the restore still has one to go to.
+  memset(vga.memory, 0, keep);
+  r.dst_height_width = (4u << 16) | 1;
+  engine_start_rect();
+  engine_write32(HOST_DATA0, 0x22221111u);
+  bool resumed = false;
+  if (FILE *f = tmpfile()) {
+    save_card_state(f);
+    rewind(f);
+    memset(&accel, 0, sizeof(accel));
+    resumed = restore_card_state(f) == 0;
+    post_restore();
+    fclose(f);
+  }
+  engine_write32(HOST_DATA0, 0x44443333u);
+  t.say("a host-data rectangle goes on after a state file's restore",
+        resumed && !accel.busy && px(0, 0) == 0x1111 && px(1, 0) == 0x2222 &&
+            px(2, 0) == 0x3333 && px(3, 0) == 0x4444);
+  // ...and a state file with no command in flight restores an idle engine.
+  bool idle = false;
+  if (FILE *f = tmpfile()) {
+    save_card_state(f);
+    rewind(f);
+    accel.busy = true;
+    idle = restore_card_state(f) == 0;
+    post_restore();
+    fclose(f);
+  }
+  t.say("a state file with no command in flight restores an idle engine",
+        idle && !accel.busy);
+
+  // Monochrome host data, MSB first, 8 bpp: 16 pixels from two bytes, from
+  // a word at the register's high half, and from one at its low half. The
+  // bits were looked for at bit 31 and a narrow write left them at bit 0.
+  r.dp_pix_width = BPP_8 | (BPP_8 << 8);
+  r.dp_src = SRC_BG | (SRC_FG << 8) | (MONO_SRC_HOST << 16);
+  r.dp_frgd_clr = 0xff;
+  r.dp_bkgd_clr = 0x11;
+  r.dst_height_width = (16u << 16) | 1;
+  auto mono_row = [&]() {
+    static const u8 want[16] = {0xff, 0x11, 0xff, 0x11, 0x11, 0xff, 0x11, 0xff,
+                                0x11, 0x11, 0x11, 0x11, 0xff, 0xff, 0xff, 0xff};
+    return !accel.busy && !memcmp(vga.memory, want, 16) && !vga.memory[16];
+  };
+  memset(vga.memory, 0, keep);
+  engine_start_rect();
+  engine_write8(HOST_DATA0, 0xa5);
+  engine_write8(HOST_DATA0 + 1, 0x0f);
+  t.say("monochrome host data: two bytes are sixteen pixels", mono_row());
+  memset(vga.memory, 0, keep);
+  engine_start_rect();
+  engine_write16(HOST_DATA0 + 2, 0x0fa5);
+  t.say("monochrome host data: a word at the high half", mono_row());
+  memset(vga.memory, 0, keep);
+  engine_start_rect();
+  engine_write16(HOST_DATA0, 0x0fa5);
+  t.say("monochrome host data: a word at the low half", mono_row());
+
+  // A fill 2048 pixels wide, started as a driver starts it, by the last
+  // byte of DST_HEIGHT_WIDTH. The start looked at 11 bits of the 13.
+  memset(vga.memory, 0, keep);
+  r.dp_src = SRC_FG | (SRC_FG << 8) | (MONO_SRC_1 << 16);
+  r.dp_frgd_clr = 0x5a;
+  r.dst_off_pitch = 256u << 22;
+  r.dst_height_width = 1; // the width's bytes come next
+  engine_write8(0x11a, 0x00);
+  engine_write8(0x11b, 0x08);
+  t.say("a rectangle 2048 pixels wide is drawn",
+        !accel.busy && vga.memory[0] == 0x5a && vga.memory[2047] == 0x5a &&
+            !vga.memory[2048]);
+  // An empty rectangle with a host source must not wait for data: the
+  // next host-data write would run it.
+  r.dp_src = SRC_HOST | (SRC_HOST << 8) | (MONO_SRC_1 << 16);
+  r.dst_height_width = 0;
+  engine_write8(0x11a, 0x00);
+  engine_write8(0x11b, 0x00);
+  t.say("an empty rectangle does not wait for host data", !accel.busy);
+
   r = saved;
   accel = saved_accel;
   memcpy(vga.memory, mem.data(), keep);
