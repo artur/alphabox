@@ -81,6 +81,11 @@ public:
   virtual void config_write_custom(int func, u32 address, int dsize,
                                    u32 old_data, u32 new_data, u32 data){};
   void register_bar(int func, int bar, u32 data, u32 mask);
+  /// Take the range of a BAR that no longer holds an address (written to
+  /// zero, a ROM BAR with its enable clear, a reset) out of the address
+  /// space. Left registered, it went on answering at its old address, and
+  /// shadowed whatever the console placed there afterwards.
+  void withdraw_bar(int func, int bar);
 
   /// Bus-master access to memory, issued by function `func` of this device.
   /// That function's Bus Master Enable governs it: with the bit clear a read
@@ -166,6 +171,9 @@ protected:
 
   bool dev_range_is_io[MAX_DEV_RANGES];
   bool pci_range_is_io[8][8];
+  /// Which BARs have a range registered (register_bar, withdraw_bar). Not
+  /// in the state file: a restore registers them again from the BARs.
+  bool pci_bar_mapped[8][8] = {};
 
   /// The PCI state structure contains all elements that need to be saved to the
   /// statefile.

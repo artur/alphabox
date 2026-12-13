@@ -107,12 +107,17 @@ u8 CVirtioBlk::request(const Chain &c, u32 &written) {
   memcpy(&type, hdr, 4);
   memcpy(&sector, hdr + 8, 8);
   const u64 disk_bytes = m_disk ? u64(m_disk->get_byte_size()) : 0;
+  // What the device says it takes in one request (SIZE_MAX a segment,
+  // SEG_MAX segments). The lengths are the driver's, up to 4 GB each, and
+  // the buffer below is sized from their sum: on a large image one
+  // descriptor made it gigabytes of host memory, kept until the end.
+  const size_t max_data = size_t(kSizeMax) * kSegMax;
 
   switch (type) {
   case T_IN: {
     const size_t len = c.writable - 1;
-    if (len % kSector || !m_disk || sector > disk_bytes / kSector ||
-        len > disk_bytes - sector * kSector)
+    if (len % kSector || len > max_data || !m_disk ||
+        sector > disk_bytes / kSector || len > disk_bytes - sector * kSector)
       return S_IOERR;
     m_buf.resize(len);
     if (!m_disk->seek_byte(sector * kSector) ||
@@ -123,7 +128,7 @@ u8 CVirtioBlk::request(const Chain &c, u32 &written) {
   }
   case T_OUT: {
     const size_t len = c.readable - 16;
-    if (!m_disk || m_disk->ro() || len % kSector ||
+    if (!m_disk || m_disk->ro() || len % kSector || len > max_data ||
         sector > disk_bytes / kSector || len > disk_bytes - sector * kSector)
       return S_IOERR;
     m_buf.resize(len);

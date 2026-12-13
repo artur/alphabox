@@ -514,9 +514,34 @@ int CI8254::clock() {
       // control word (data sheet p.10); the counter does not stop, it wraps
       // to FFFF (9999 in BCD) and counts on (p.17). NULL COUNT is not
       // touched: it only reports a written count not yet loaded (p.9).
-      if (s.counter[i] <= clocks)
+      if (s.counter[i] <= clocks) {
+        if (i == 0 && !(s.status[i] & 0x80))
+          irq0++; // OUT0 rises once, at terminal count
         s.status[i] |= 0x80;
+      }
       s.counter[i] = wrap(i, s.counter[i], clocks);
+      break;
+
+    case 2: // rate generator: OUT is low for the last clock of each period
+            // of N and rises with the reload (data sheet p.11), so counter
+            // 0 interrupts once a period. The count is not stepped here: it
+            // is derived from the phase reference, and so are the periods.
+      if (i == 0) {
+        const u32 n = initial(i);
+        if (!n)
+          break;
+        if (epoch[i] != m2_epoch) { // loaded anew: its periods start here
+          m2_epoch = epoch[i];
+          m2_done = 0;
+        }
+        const u64 periods = clocks_between(epoch[i], now) / n;
+        // no more at once than the time this call accounts for holds
+        u64 due = periods > m2_done ? periods - m2_done : 0;
+        if (due > clocks / n + 1)
+          due = clocks / n + 1;
+        irq0 += (int)due;
+        m2_done = periods;
+      }
       break;
 
     case 3: // square wave generator: counts down by two per input clock,

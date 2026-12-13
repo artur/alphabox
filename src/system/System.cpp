@@ -1566,7 +1566,12 @@ void CSystem::load_console_from_file() {
   const char *srm = myCfg->get_text_value("rom.srm", m_platform->firmware_file);
   FILE *f = fopen(srm, "rb");
   if (!f)
-    FAILURE(Runtime, "No original or decompressed SRM ROM image found");
+    FAILURE_3(Runtime,
+              "No console image: cannot open %s (%s), and there is no usable "
+              "%s. Put the firmware file in the directory the emulator runs "
+              "in, or name it with rom.srm",
+              srm, strerror(errno),
+              myCfg->get_text_value("rom.decompressed", "decompressed.rom"));
   printf("%%SYS-I-READROM: Reading original ROM image from %s.\n", srm);
 
   size_t skip = 0x240;
@@ -1594,22 +1599,44 @@ void CSystem::load_console_from_file() {
   const long file_size = ftell(f);
   if (file_size <= (long)skip)
     FAILURE(Runtime, "File is too short to be a SRM ROM image");
+  // The file's own header says where it loads, and nothing says how long a
+  // file is: one that does not fit in the memory above its base would be
+  // copied past the end of the guest's memory.
+  const u64 mem_size = U64(1) << iNumMemoryBits;
+  const u64 rom_size = (u64)(file_size - (long)skip);
+  if (rom_base >= mem_size || rom_size > mem_size - rom_base)
+    FAILURE_3(Runtime,
+              "%s does not fit in memory: %" PRIu64 " bytes at %" PRIx64, srm,
+              rom_size, rom_base);
   fseek(f, (long)skip, SEEK_SET);
-  char *buffer = PtrToMem(rom_base);
-  while (!feof(f))
-    (void)!fread(buffer++, 1, 1, f);
+  const size_t got = fread(PtrToMem(rom_base), 1, (size_t)rom_size, f);
   fclose(f);
+  if (got != (size_t)rom_size)
+    FAILURE_1(Runtime, "%s could not be read", srm);
 
   printf("%%SYS-I-DECOMP: Decompressing ROM image.\n0%%");
-  // PALmode entry at the image's first instruction.
-  run_decompressor(rom_base, [](int j) {
-    if (((j % 5) == 0) && (j < 50))
-      printf("%d%%", j * 2);
+  // PALmode entry at the image's first instruction. A file that is not this
+  // board's firmware (another machine's, a cut-off copy, a web page saved
+  // under its name) is run all the same, and may never jump to low memory:
+  // a limit ends that, where the dots used to go on for ever. The consoles
+  // of every board here are done in one to three chunks; 25 is some
+  // minutes of a file that never will. Nothing is started and no
+  // decompressed image is saved.
+  const bool ok = run_decompressor(rom_base, [](int j) {
+    if (j >= 25)
+      return false;
+    if ((j % 5) == 0)
+      printf("%d%%", j * 4);
     else
       printf(".");
     fflush(stdout);
     return true;
   });
+  if (!ok)
+    FAILURE_1(Runtime,
+              "%s did not decompress to a console: it is not this machine's "
+              "firmware file, or it is damaged",
+              srm);
   start_console();
   save_decompressed_console();
 }
@@ -1806,7 +1833,7 @@ static void read_memory_image(FILE *f, int *mem, u64 ints) {
  * region its base and length (u64 each) and its image. An image is in the
  * same encoding in both versions.
  **/
-void CSystem::SaveState(const char *fn) {
+bool CSystem::SaveState(const char *fn) {
   FILE *f;
   int i;
   int *mem = (int *)memory;
@@ -1826,7 +1853,7 @@ void CSystem::SaveState(const char *fn) {
   if (!f) {
     printf("%%SYS-F-SAVESTATE: cannot create %s: %s\n", tmpname,
            strerror(errno));
-    return;
+    return false;
   }
 
   temp_32 = 0xa1fae540; // MAGIC NUMBER (ALFAES40 ==> A1FAE540 )
@@ -1897,15 +1924,16 @@ void CSystem::SaveState(const char *fn) {
     printf("%%SYS-F-SAVESTATE: writing %s failed: %s. %s is left unchanged.\n",
            tmpname, strerror(errno), fn);
     remove(tmpname);
-    return;
+    return false;
   }
 
   if (rename(tmpname, fn) != 0) {
     printf("%%SYS-F-SAVESTATE: cannot rename %s to %s: %s\n", tmpname, fn,
            strerror(errno));
     remove(tmpname);
-    return;
+    return false;
   }
+  return true;
 }
 
 /// The interrupt lines' requests (InterruptLines.hpp): which component

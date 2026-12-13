@@ -367,7 +367,10 @@ that file, as it is sent, with or without a client (`null_attach` too):
 a record of a console nobody watched.
 
 Sending a telnet BREAK opens a small menu: continue, exit, abort, save the
-machine state to `autosave.axp`, or load it back.
+machine state to `autosave.axp`, or load it back. A save or a load that
+fails says so on the terminal and the machine goes on: before a load the
+machine as it is goes to `autosave.undo.axp` (removed afterwards), and
+comes back from it when `autosave.axp` turns out not to fit this machine.
 
 ## Networking
 

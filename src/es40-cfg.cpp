@@ -130,6 +130,7 @@ static string ask_size(const string &key, const string &question,
     string a = q.ask();
     if (is_size(a))
       return a;
+    q.rejectAnswer("not a size such as 512M or 4G");
     if (a != "?")
       cout << "\nPlease enter a size such as 512M or 4G.\n\n";
   }
@@ -1169,13 +1170,22 @@ static int configure_session(const string &out) {
       datetime_q.setExplanation(
           "Enter the date and time in the format shown above. For example, "
           "'2000-01-01 12:00:00' for January 1st, 2000 at noon.");
+      // Without an answer there is no date to write: --defaults has none
+      // to give, and asking again got the same nothing for ever.
+      datetime_q.setRequired(true);
       for (;;) {
         datetime_q.ask();
         struct tm ft = {};
         int n = sscanf(datetime_q.getAnswer().c_str(), "%d-%d-%d %d:%d:%d",
                        &ft.tm_year, &ft.tm_mon, &ft.tm_mday, &ft.tm_hour,
                        &ft.tm_min, &ft.tm_sec);
-        if (n < 3) {
+        // The date alone is midnight; a time needs all three parts.
+        if ((n != 3 && n != 6) || ft.tm_year < 1 || ft.tm_year > 9999 ||
+            ft.tm_mon < 1 || ft.tm_mon > 12 || ft.tm_mday < 1 ||
+            ft.tm_mday > 31 || ft.tm_hour < 0 || ft.tm_hour > 23 ||
+            ft.tm_min < 0 || ft.tm_min > 59 || ft.tm_sec < 0 ||
+            ft.tm_sec > 59) {
+          datetime_q.rejectAnswer("not a date and time (YYYY-MM-DD HH:MM:SS)");
           cout << "\nInvalid date/time format.\n";
           continue;
         }

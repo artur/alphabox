@@ -157,7 +157,11 @@ void CI8255x::run() {
       if (state.cu_pending)
         run_command_list();
       update_irq();
-      if (burst == 64) { // more may wait: let the others in, then go on
+      // A command list longer than one slice asks for the next by a
+      // notify, which this thread, being the one that runs the list, is
+      // not waiting to hear: the rest then went 64 blocks to each 10 ms.
+      if (burst == 64 || state.cu_pending) {
+        // more may wait: let the others in, then go on
         lock.unlock();
         std::this_thread::yield();
         lock.lock();

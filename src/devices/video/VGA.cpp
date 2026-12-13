@@ -684,6 +684,24 @@ void CVGA::svga_vh_rgb8(bitmap_rgb32 &bitmap, const rectangle &cliprect) {
   }
 }
 
+/**
+ * A row of the high-colour and true-colour renderers shown on each of the
+ * `height` scan lines it takes (maximum scan line above 0, double scan):
+ * the row was drawn on the first of them and the others were left as they
+ * were, black or stale. The 8-bit renderer draws each line itself.
+ **/
+static void repeat_row(bitmap_rgb32 &bitmap, const rectangle &visible, int line,
+                       int height, int columns) {
+  if (columns > bitmap.width())
+    columns = bitmap.width();
+  for (int yi = 1; yi < height; yi++) {
+    if (line + yi >= bitmap.height() || !visible.contains(0, line + yi))
+      break;
+    memcpy(&bitmap.pix(line + yi), &bitmap.pix(line),
+           (size_t)columns * sizeof(uint32_t));
+  }
+}
+
 void CVGA::svga_vh_rgb15(bitmap_rgb32 &bitmap, const rectangle &cliprect) {
   constexpr uint32_t IV = 0xff000000;
   const unsigned height =
@@ -721,6 +739,8 @@ void CVGA::svga_vh_rgb15(bitmap_rgb32 &bitmap, const rectangle &cliprect) {
         bitmapline[dest_x] = IV | (r << 16) | (g << 8) | (b << 0);
       }
     }
+    repeat_row(bitmap, screen().visible_area(), (int)line, (int)height,
+               (int)TGA_COLUMNS * 8);
   }
 }
 
@@ -761,6 +781,8 @@ void CVGA::svga_vh_rgb16(bitmap_rgb32 &bitmap, const rectangle &cliprect) {
         bitmapline[dest_x] = IV | (r << 16) | (g << 8) | (b << 0);
       }
     }
+    repeat_row(bitmap, screen().visible_area(), (int)line, (int)height,
+               (int)TGA_COLUMNS * 8);
   }
 }
 
@@ -798,6 +820,8 @@ void CVGA::svga_vh_rgb24(bitmap_rgb32 &bitmap, const rectangle &cliprect) {
         bitmapline[dest_x] = ID | (r << 16) | (g << 8) | (b << 0);
       }
     }
+    repeat_row(bitmap, screen().visible_area(), (int)line, (int)height,
+               (int)TGA_COLUMNS * 8);
   }
 }
 
@@ -834,6 +858,8 @@ void CVGA::svga_vh_rgb32(bitmap_rgb32 &bitmap, const rectangle &cliprect) {
         bitmapline[c + xi] = ID | (r << 16) | (g << 8) | (b << 0);
       }
     }
+    repeat_row(bitmap, screen().visible_area(), (int)line, (int)height,
+               (int)TGA_COLUMNS * 8);
   }
 }
 

@@ -126,9 +126,18 @@ at once, with a message and a non-zero exit status, in place of starting a
 machine that is not the one asked for: `ALPHABOX_RESTORE` of a file that is
 no state file, is missing, or has a version this build does not read (each
 used to cold-boot in silence); a card on a hose a DS20E or DS20L does not
-have; a Permedia 2 with `memory = 6` (skipped on a build without SDL3). A
-case whose emulator is still running after `REFUSAL_TMO` seconds (300) has
-accepted what it should have refused, and fails. Output goes to
+have; a Permedia 2 with `memory = 6` (skipped on a build without SDL3); a
+subcommand that does not exist; `alphabox run` where there is no
+configuration file; answers `alphabox configure` cannot take (no date for
+a fixed time, a date that is none, a size that is none); a console image
+file that is missing, that never decompresses, or that is longer than the
+memory above its load address. It also drives the serial port's BREAK
+menu over telnet (`REFUSAL_PORT`, 21780): a save that cannot be written, a
+load of a file that is no state file, and a load of a state file cut off
+after its header must each say so on the terminal, and the console must
+still answer afterwards. A case whose emulator is still running after
+`REFUSAL_TMO` seconds (300) has accepted what it should have refused, and
+fails. `REFUSAL_ONLY=<case>` runs one case. Output goes to
 `$ALPHABOX_WORK/runs/refusal-<label>/`.
 
 `guests_check.sh <alphabox> <label> [guest ...]` is the gate for a change

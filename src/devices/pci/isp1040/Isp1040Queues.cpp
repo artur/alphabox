@@ -265,8 +265,17 @@ bool CIsp1040::execute_entry(u32 entry_address, u8 *entry) {
         }
       }
       if (left) {
-        // The target offered more than the entry has room for.
-        completion = in ? ISP_STATUS_DATA_OVERRUN : ISP_STATUS_COMPLETE;
+        // The target offered more than the entry has room for, or asks
+        // for more than the entry gives. What it asks for is not made up:
+        // zeros handed over in its place were written to the disk by a
+        // WRITE whose segments fell short of its block count, and the
+        // command then completed. The piece is not handed over, the bus is
+        // let go, and the entry ends as an overrun in either direction.
+        completion = ISP_STATUS_DATA_OVERRUN;
+        if (!in) {
+          done = true;
+          break;
+        }
         memset(p, 0, left);
       }
       scsi_xfer_done(bus);

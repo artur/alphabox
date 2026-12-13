@@ -478,6 +478,10 @@ int CTulip::dec21143_rx() {
 
   // read current descriptor
   do_pci_read(0, addr, descr, 4, 4);
+  // A PCI reset between run()'s look at Bus Master Enable and here made
+  // that read all ones, which is no descriptor: leave the ring alone.
+  if (!(config_read(0, 4, 16) & 4))
+    return 0;
   // respect DBO bit - swap descriptor byte order if needed
   if (dbo) {
     for (int i = 0; i < 4; i++)
@@ -622,6 +626,10 @@ int CTulip::dec21143_tx() {
   }
 
   do_pci_read(0, addr, descr, 4, 4);
+  // As in the receive process: all ones would be an owned setup frame of
+  // 192 bytes of ones, and the filter then takes every address.
+  if (!(config_read(0, 4, 16) & 4))
+    return 0;
   if (dbo) {
     for (int i = 0; i < 4; i++)
       descr[i] = bswap32_local(descr[i]);

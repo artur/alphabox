@@ -643,14 +643,56 @@ void CSerial::serial_menu() {
 
     case '3':
       menu_say("%SRL-I-SAVESTATE: Saving state to autosave.axp.\r\n");
-      cSystem->SaveState("autosave.axp");
+      // The reasons are printed where the emulator runs, which the person
+      // at this terminal may not see: say here that it did not happen.
+      if (!cSystem->SaveState("autosave.axp"))
+        menu_say("%SRL-E-SAVESTATE: the state was NOT saved (the reason is "
+                 "in the emulator's own output).\r\n");
       menu_say("%SRL-I-CONTINUE: continuing emulation.\r\n");
       exitLoop = true;
       break;
 
     case '4':
       menu_say("%SRL-I-LOADSTATE: Loading state from autosave.axp.\r\n");
-      cSystem->RestoreState("autosave.axp");
+      // A file that passes its header and then does not fit (cut off,
+      // another memory size, another set of devices) has replaced part of
+      // the machine by the time that shows. So the machine as it is goes
+      // to a file first, and comes back from it if the load fails: a stale
+      // autosave.axp used to end the emulator and the guest with it.
+      {
+        const char *undo = "autosave.undo.axp";
+        const bool have_undo = cSystem->SaveState(undo);
+        if (!have_undo)
+          menu_say("%SRL-W-LOADSTATE: the machine as it is could not be "
+                   "kept aside first.\r\n");
+        try {
+          if (!cSystem->RestoreState("autosave.axp"))
+            menu_say("%SRL-E-LOADSTATE: autosave.axp was NOT loaded: it is "
+                     "missing or not a state file of this version. The "
+                     "machine is unchanged.\r\n");
+        } catch (CException &e) {
+          menu_say("%SRL-E-LOADSTATE: autosave.axp could not be loaded: ");
+          menu_say(e.text().c_str());
+          menu_say(".\r\n");
+          bool back = false;
+          if (have_undo) {
+            try {
+              back = cSystem->RestoreState(undo);
+            } catch (CException &) {
+            }
+          }
+          if (!back) {
+            // nothing to continue with: say so here before the end
+            menu_say("%SRL-F-LOADSTATE: part of the machine was replaced "
+                     "and it could not be put back; the emulator ends.\r\n");
+            remove(undo);
+            throw;
+          }
+          menu_say("%SRL-I-LOADSTATE: the machine was put back as it "
+                   "was.\r\n");
+        }
+        remove(undo);
+      }
       menu_say("%SRL-I-CONTINUE: continuing emulation.\r\n");
       exitLoop = true;
       break;

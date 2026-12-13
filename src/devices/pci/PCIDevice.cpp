@@ -159,7 +159,8 @@ u64 CPCIDevice::bus_address(bool is_io, u32 base) const {
 }
 
 u64 CPCIDevice::map_range(int id, bool is_io, u32 base, u64 length) {
-  const u64 t = bus_address(is_io, base);
+  // no length: the range is withdrawn, and is nowhere
+  const u64 t = length ? bus_address(is_io, base) : 0;
 
   if (myBridge)
     myBridge->map_child_range(this, id, is_io, base, length);
@@ -290,6 +291,15 @@ void CPCIDevice::config_write(int func, u32 address, int dsize, u32 data) {
     break;
   }
 
+  if (dsize == 32 && (data & mask) == 0 &&
+      !(bridge_header(func) && address > 0x14)) {
+    // no address in it any more
+    if (address >= 0x10 && address <= 0x24 && !(address & 3))
+      withdraw_bar(func, (address - 0x10) / 4);
+    else if (address == 0x30)
+      withdraw_bar(func, 6);
+  }
+
   if (dsize == 32 && ((data & mask) != mask) && ((data & mask) != 0) &&
       !(bridge_header(func) && address > 0x14)) {
     switch (address) {
@@ -312,6 +322,14 @@ void CPCIDevice::config_write(int func, u32 address, int dsize, u32 data) {
   config_write_custom(func, address, dsize, old_data, new_data, data);
 }
 
+void CPCIDevice::withdraw_bar(int func, int bar) {
+  if (!pci_bar_mapped[func][bar])
+    return;
+  pci_bar_mapped[func][bar] = false;
+  map_range(PCI_RANGE_BASE + (func * 8) + bar, pci_range_is_io[func][bar], 0,
+            0);
+}
+
 void CPCIDevice::register_bar(int func, int bar, u32 data, u32 mask) {
   int id = PCI_RANGE_BASE + (func * 8) + bar;
 
@@ -326,6 +344,7 @@ void CPCIDevice::register_bar(int func, int bar, u32 data, u32 mask) {
     u32 base =
         (data & PCI_IO_ADDRESS_MASK) & ~(length - 1u); //  IO BAR alignment
 
+    pci_bar_mapped[func][bar] = true;
     const u64 t = map_range(id, true, base, length);
     printf("%s(%s).%d PCI BAR %d set to IO   %" PRIx64 ", len %x.\n",
            myCfg->get_myName(), myCfg->get_myValue(), func, bar, t, length);
@@ -342,6 +361,7 @@ void CPCIDevice::register_bar(int func, int bar, u32 data, u32 mask) {
     if (!rom_enable) {
       printf("%s(%s).%d PCI BAR 6 ROM disabled.\n", myCfg->get_myName(),
              myCfg->get_myValue(), func);
+      withdraw_bar(func, bar);
       return;
     }
 
@@ -353,6 +373,7 @@ void CPCIDevice::register_bar(int func, int bar, u32 data, u32 mask) {
     // Base: drop enable/reserved via mask, then align to size
     u32 base = (data & PCI_ROM_ADDRESS_MASK) & ~(length - 1u);
 
+    pci_bar_mapped[func][bar] = true;
     const u64 t = map_range(id, false, base, length);
     printf("%s(%s).%d PCI BAR 6 set to MEM %" PRIx64 " (ROM), len %x.\n",
            myCfg->get_myName(), myCfg->get_myValue(), func, t, length);
@@ -369,6 +390,7 @@ void CPCIDevice::register_bar(int func, int bar, u32 data, u32 mask) {
     // Base: clear attr bits, then align to size
     u32 base = (data & PCI_MEM_ADDRESS_MASK) & ~(length - 1u);
 
+    pci_bar_mapped[func][bar] = true;
     const u64 t = map_range(id, false, base, length);
     printf("%s(%s).%d PCI BAR %d set to MEM %" PRIx64 ", len %x.\n",
            myCfg->get_myName(), myCfg->get_myValue(), func, bar, t, length);
@@ -687,10 +709,12 @@ int CPCIDevice::RestoreState(FILE *f) {
       const int bar = (d == 0x30) ? 6 : (d - 0x10) / 4;
       const u32 data = endian_32(pci_state.config_data[func][d / 4]);
       const u32 mask = endian_32(pci_state.config_mask[func][d / 4]);
-      if (mask == 0 || (data & mask) == mask || (data & mask) == 0)
-        continue; // absent function, size probe, or unassigned
       if (bridge_header(func) && d > 0x14)
         continue; // a bridge has only two BARs
+      if (mask != 0 && (data & mask) == 0)
+        withdraw_bar(func, bar); // placed in this machine, not in the file's
+      if (mask == 0 || (data & mask) == mask || (data & mask) == 0)
+        continue; // absent function, size probe, or unassigned
       register_bar(func, bar, data, mask);
     }
   }

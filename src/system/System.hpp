@@ -259,7 +259,9 @@ public:
   /// The format version (the low half of the file's version word) of the
   /// state file being restored, for the parts later versions added.
   u32 state_file_version() const { return m_state_version; }
-  void SaveState(const char *fn);
+  /// False, with a message, when the file could not be written; the
+  /// file of that name from before, if any, is then unchanged.
+  bool SaveState(const char *fn);
 
   /// The machine's chipset (Chipset.hpp), chosen by the board row: what is
   /// neither memory nor a registered device range goes to it.

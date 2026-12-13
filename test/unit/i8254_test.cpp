@@ -107,6 +107,56 @@ static void test_mode3_irq0() {
   CHECK(edges >= 18 && edges <= 19);
 }
 
+/// Counter 0 as a rate generator (mode 2) interrupts once a period, as a
+/// Linux clock event and many HALs program it: 11932 clocks is 100 Hz.
+/// Until 2026-12-13 only mode 3 raised IRQ0. A new count takes over at the
+/// end of the period and the interrupts follow it.
+static void test_mode2_irq0() {
+  Rig r;
+  r.program(0, 2, 11932);
+  int edges = 0;
+  for (int ms = 0; ms < 1000; ms++) {
+    r.ns(1000000);
+    edges += r.pit.clock();
+  }
+  CHECK(edges >= 99 && edges <= 100);
+  r.outb(0, (u8)1193); // 1000 Hz
+  r.outb(0, (u8)(1193 >> 8));
+  edges = 0;
+  for (int ms = 0; ms < 1000; ms++) {
+    r.ns(1000000);
+    edges += r.pit.clock();
+  }
+  CHECK(edges >= 990 && edges <= 1001);
+  // a host that stalled does not get the missed periods in one burst
+  r.ns(2000000000);
+  CHECK(r.pit.clock() <= 31);
+}
+
+/// Counter 0 in mode 0 interrupts once, when OUT rises at terminal count,
+/// and not again while the count wraps on.
+static void test_mode0_irq0() {
+  Rig r;
+  r.program(0, 0, 5000); // 4.19 ms
+  int edges = 0;
+  for (int ms = 0; ms < 4; ms++) {
+    r.ns(1000000);
+    edges += r.pit.clock();
+  }
+  CHECK_EQ(edges, 0);
+  for (int ms = 0; ms < 200; ms++) {
+    r.ns(1000000);
+    edges += r.pit.clock();
+  }
+  CHECK_EQ(edges, 1);
+  r.program(0, 0, 5000); // a new count: once more
+  for (int ms = 0; ms < 200; ms++) {
+    r.ns(1000000);
+    edges += r.pit.clock();
+  }
+  CHECK_EQ(edges, 2);
+}
+
 /// Mode 0: OUT low after the control word and while counting, high at
 /// terminal count (data sheet p.10).
 static void test_mode0_out() {
@@ -415,6 +465,8 @@ static void test_bcd() {
 int main() {
   test_mode3_wave();
   test_mode3_irq0();
+  test_mode2_irq0();
+  test_mode0_irq0();
   test_mode0_out();
   test_mode0_terminal();
   test_mode0_gate();

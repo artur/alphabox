@@ -46,12 +46,16 @@
 // ---- stubs for what PCIDevice.cpp needs from the rest of the machine ----
 
 static int ranges_registered = 0;
+static int last_index = -1;
+static u64 last_length = ~0ull;
 
 CSystemComponent::CSystemComponent(CConfigurator *cfg, CSystem *system)
     : devid_string((char *)"pci0.1(test)"), cSystem(system), myCfg(cfg) {}
 CSystemComponent::~CSystemComponent() {}
-int CSystem::RegisterMemory(CSystemComponent *, int, u64, u64) {
+int CSystem::RegisterMemory(CSystemComponent *, int index, u64, u64 length) {
   ranges_registered++;
+  last_index = index;
+  last_length = length;
   return 0;
 }
 char *CSystem::PtrToMem(u64) { return nullptr; }
@@ -103,6 +107,12 @@ public:
   }
   u32 raw(int func, int dword) const {
     return pci_state.config_data[func][dword];
+  }
+  /// As though the console had given the BAR an address (which needs a
+  /// chipset to place it, and this file has none).
+  void placed(int func, int bar, bool io) {
+    pci_bar_mapped[func][bar] = true;
+    pci_range_is_io[func][bar] = io;
   }
   void poison_absent(int func) {
     memset(pci_state.config_data[func], 0xaa, 256);
@@ -179,6 +189,43 @@ static void test_sizing() {
   CHECK_EQ(ranges_registered, 0);
 }
 
+/// A BAR that no longer holds an address gives its range up: written to
+/// zero, an expansion ROM BAR with its enable clear, a reset of the bus.
+/// Until 2026-12-13 each stayed registered where it had been, in front of
+/// whatever was placed there next. A range of no length is how one is
+/// withdrawn (PCIDevice.hpp, map_range).
+static void test_withdraw() {
+  CTestDev d;
+  d.build(1);
+  d.placed(0, 1, false);
+  ranges_registered = 0;
+  wr(d, 0, 0x14, 32, 0);
+  CHECK_EQ(ranges_registered, 1);
+  CHECK_EQ(last_index, PCI_RANGE_BASE + 1);
+  CHECK_EQ(last_length, 0);
+  wr(d, 0, 0x14, 32, 0); // once: it is gone
+  CHECK_EQ(ranges_registered, 1);
+
+  d.placed(0, 6, false);
+  wr(d, 0, 0x30, 32, 0x00100000); // an address, the enable clear
+  CHECK_EQ(ranges_registered, 2);
+  CHECK_EQ(last_index, PCI_RANGE_BASE + 6);
+  CHECK_EQ(last_length, 0);
+
+  // what a reset of the bus writes: each BAR's value at power-up
+  d.placed(0, 0, true);
+  d.placed(0, 1, false);
+  wr(d, 0, 0x10, 32, 0x00000001);
+  CHECK_EQ(last_index, PCI_RANGE_BASE + 0);
+  wr(d, 0, 0x14, 32, 0);
+  CHECK_EQ(ranges_registered, 4);
+  CHECK_EQ(last_length, 0);
+  // a probe leaves a placed BAR where it is
+  d.placed(0, 1, false);
+  wr(d, 0, 0x14, 32, 0xffffffff);
+  CHECK_EQ(ranges_registered, 4);
+}
+
 /// An access that runs past the function's 256 bytes. Before the bound, a
 /// longword at FDh read three bytes of the next function's vendor ID, and
 /// a quadword at FCh its whole first doubleword; a write there wrote them.
@@ -251,6 +298,7 @@ int main() {
   setvbuf(stdout, nullptr, _IONBF, 0); // a failure that crashes still shows
   test_masks();
   test_sizing();
+  test_withdraw();
   test_bounds();
   test_absent_functions();
   test_bus_master();

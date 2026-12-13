@@ -120,7 +120,12 @@ int main(int argc, char **argv) {
               << " idetest <dir>   (the IDE controller's register test)"
               << std::endl;
     std::cerr << "       " << argv[0] << " --version" << std::endl;
-    return 0;
+    // Asked for, the usage is the answer; anything else here is a command
+    // line that named nothing to do, and a script's typo must not pass.
+    return argc == 2 && (strcmp(argv[1], "--help") == 0 ||
+                         strcmp(argv[1], "-h") == 0)
+               ? 0
+               : 2;
   }
 
   if (strcmp(argv[1], "run") == 0) {

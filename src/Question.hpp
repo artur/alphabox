@@ -110,6 +110,18 @@ public:
     return s;
   }
 
+  /**
+   * For a caller that checks the answer itself (a size, a date): the last
+   * answer does not do. One from the command line or --defaults ends the
+   * session, as the questions' own checks do; asking again would take the
+   * default in its place, or the same default for ever. One typed in
+   * returns, and the caller asks again.
+   **/
+  void rejectAnswer(const std::string &why) {
+    if (mScripted)
+      refuseScripted(mAnswer, why);
+  }
+
 protected:
   /**
    * Show the question, after its key in braces, and get the raw answer:

@@ -286,9 +286,13 @@ u64 CAliM1543C_pmu::pm_timer_us() {
 }
 
 u32 CAliM1543C_pmu::pm_timer_value() {
-  // 3.579545 MHz -> 3.579545 ticks per us.  Use a /1000 factor that's close
-  // enough for delay-calibration loops without needing floating-point.
-  return (u32)((pm_timer_us() * 3579545ull) / 1000000ull);
+  // 3.579545 MHz: 3579545 ticks a second. Seconds and the rest apart: the
+  // product of the whole count of microseconds leaves 64 bits after 59.6
+  // days of run time, which a machine kept through state files reaches, and
+  // the timer then jumped in place of wrapping.
+  const u64 us = pm_timer_us();
+  return (u32)((us / 1000000ull) * 3579545ull +
+               ((us % 1000000ull) * 3579545ull) / 1000000ull);
 }
 
 // PM I/O block, 64 bytes wide.  Layout the OS expects:

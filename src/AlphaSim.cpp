@@ -251,8 +251,14 @@ int main_sim(int argc, char *argv[]) {
           filename = NULL;
         }
       }
-      if (filename == NULL)
-        FAILURE(FileNotFound, "configuration file");
+      if (filename == NULL) {
+        fprintf(stderr, "alphabox run: no configuration file. Looked for");
+        for (int i = 0; path[i]; i++)
+          fprintf(stderr, "%s %s", i ? "," : "", path[i]);
+        fprintf(stderr, ".\nName one (alphabox run <file>), or write one "
+                        "with: alphabox configure\n");
+        return 1;
+      }
     }
     if (check)
       return check_configuration(filename, dump);

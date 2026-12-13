@@ -197,8 +197,11 @@ void CUsbHostDevice::completed(libusb_transfer *t) {
     if (d->on_complete)
       d->on_complete();
     --d->m_in_flight;
+    // Under the lock, for the same reason: once it is released with the
+    // count at zero the destructor may return from its wait and the
+    // condition variable be gone.
+    d->m_idle.notify_all();
   }
-  d->m_idle.notify_all();
   delete x;
   libusb_free_transfer(t);
 }
@@ -247,10 +250,10 @@ void CUsbHostDevice::iso_completed(libusb_transfer *t) {
       if (d->on_complete)
         d->on_complete();
       --d->m_in_flight;
+      d->m_idle.notify_all(); // under the lock, as in completed()
     }
   }
   if (!again) {
-    d->m_idle.notify_all();
     delete x;
     libusb_free_transfer(t);
   }

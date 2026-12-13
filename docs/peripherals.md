@@ -83,7 +83,10 @@ of them, from the data sheets:
   for the end of the cycle (half-cycle in mode 3). Reads and writes of one
   counter may interleave. BCD counters count four decades. A snapshot
   saves where each counter is in its count, and a restore goes on from
-  there.
+  there. Counter 0 raises IRQ0 in the three modes modelled: once a period
+  as a square wave (mode 3, the console's) and as a rate generator (mode
+  2, what a Linux clock event programs), and once at terminal count in
+  mode 0.
 - **8259**: entering or leaving special mask mode updates the interrupt
   line at once. All eight bits of both edge/level registers are read and
   write, as the M1543C data sheet lists them.
@@ -101,7 +104,9 @@ of them, from the data sheets:
   PnP specification allows; a snapshot maps it, and the parallel port,
   again on restore.
 - **PM timer**: it survives a snapshot taken in another run, and a byte
-  or word read of it returns that part of the count.
+  or word read of it returns that part of the count. It wraps as its 32
+  bits do however long the machine has run (the arithmetic used to
+  overflow after 59.6 days of run time).
 
 ### IDE and ATAPI behaviour
 

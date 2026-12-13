@@ -150,6 +150,10 @@ private:
   /// carries (in ns * PIT_CLOCK_HZ units).
   u64 last = 0;
   u64 acc = 0;
+  /// Counter 0 in mode 2: the phase reference its periods are counted
+  /// from, and how many of them clock() has turned into interrupts.
+  u64 m2_epoch = 0;
+  u64 m2_done = 0;
   /// The GATE inputs. Not in the state file: the owner sets counter 2's
   /// from port 61h after a restore.
   bool gate[3] = {true, true, false};

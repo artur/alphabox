@@ -263,7 +263,16 @@ bool TcpListener::open(const std::vector<Endpoint> &addrs, int backlog,
     }
     set_cloexec(s);
     const int one = 1;
+#if defined(_WIN32)
+    // Winsock's SO_REUSEADDR lets a second socket bind a port that is in
+    // use, and then which listener gets a connection is undefined: a port
+    // taken twice (two serial ports, a second emulator) would not be seen.
+    // SO_EXCLUSIVEADDRUSE is what makes that bind fail there.
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one,
+               sizeof one);
+#else
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+#endif
     // Dual stack when the hosts gave no IPv4 address to listen on beside
     // this one: "::" then takes IPv4 clients too. With one, each family
     // keeps its own socket ("::" and "0.0.0.0" would collide).
