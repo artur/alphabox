@@ -523,6 +523,24 @@ public:
            ((virt_pc & 1) || b.cm == cm);
   }
 
+  // The same code under another address space: the slot holds this very
+  // PC and mode for another process (a non-global block, another ASN). A
+  // caller that also proves the physical address and the source words
+  // (record, revalidate_flushed) may then take the block over for the
+  // running process instead of compiling the same bytes again: compiled
+  // code holds nothing that depends on the ASN, and every link into it is
+  // epoch-checked, with the epoch moved by each ASN change. Without this
+  // each new process of one program compiled the program afresh (a loop
+  // of 1500 short cmd.exe processes: 20 000 compiles per 100 million
+  // instructions, nearly all of them this). ALPHABOX_JIT_ADOPT=0 turns it
+  // off.
+  static bool adopt_enabled();
+  static inline bool adoptable(const JitBlock &b, uint64_t virt_pc,
+                               uint32_t asn, uint8_t cm) {
+    return adopt_enabled() && b.tag == virt_pc && !b.asm_global &&
+           b.asn != asn && ((virt_pc & 1) || b.cm == cm);
+  }
+
   // Virtual+ASN+mode keyed: no translation on the dispatch hot path.
   // flush_gen-stale blocks miss here; revalidate_flushed() resurrects them
   // after a source-hash check.
@@ -821,6 +839,7 @@ public:
     h[0] = occupant;
   }
   void note_helper_tsc(int kind, uint64_t cycles) { m_helper_tsc[kind] += cycles; }
+  void note_idle_tsc(uint64_t cycles) { m_tsc_idle += cycles; }
   void note_link_bail() { m_bail_link++; }
   void note_jmp_attempt() { m_jmp_attempt++; }
   void note_jmp_hit() { m_jmp_hit++; }
@@ -1114,6 +1133,11 @@ private:
   uint64_t m_dpc_flush_last = 0;             // ...at the previous window
   uint64_t m_stat_wall_last_ns; // steady_clock ns at the last window report
                                 // (throughput delta)
+  // Windowed: host cycles inside compile_block and inside the idle sleep
+  // (CAlphaCPU::jit_idle_pause), so the time split can say what "dispatch"
+  // was made of.
+  uint64_t m_tsc_compile = 0, m_tsc_idle = 0;
+  uint64_t m_adopted = 0; // windowed: blocks taken over from another ASN
   uint64_t m_tsc_compiled,
       m_tsc_interp; // windowed: host TSC cycles in b->code() vs interp fallback
   uint64_t m_tsc_window_start; // host TSC at window start (the time-split

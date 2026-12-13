@@ -1089,6 +1089,8 @@ CJitEngine::CJitEngine(int cpu_id, uint64_t *epoch_store)
           std::chrono::steady_clock::now().time_since_epoch())
           .count();
   m_tsc_compiled = m_tsc_interp = 0;
+  m_tsc_compile = m_tsc_idle = 0;
+  m_adopted = 0;
   m_tsc_window_start = jit_rdtsc();
   m_bail_link = m_jmp_attempt = m_jmp_hit = 0;
   m_fresh_cold = m_fresh_tag = m_fresh_asn = m_fresh_mode = m_fresh_phys =
@@ -1109,6 +1111,14 @@ CJitEngine::CJitEngine(int cpu_id, uint64_t *epoch_store)
             "[JIT][CPU%d] could not open %s for the disassembly trace\n",
             m_cpu_id, name);
 #endif
+}
+
+bool CJitEngine::adopt_enabled() {
+  static const bool on = [] {
+    const char *e = getenv("ALPHABOX_JIT_ADOPT");
+    return !(e && e[0] == '0');
+  }();
+  return on;
 }
 
 CJitEngine::~CJitEngine() {
@@ -1144,9 +1154,18 @@ CJitEngine::JitBlock *CJitEngine::record(uint64_t virt_pc, uint64_t phys_pc,
   // Still valid + matching + flush-fresh: nothing flushed us since last seen,
   // so the code can't have changed. (flush_gen-stale must NOT take this no-hash
   // path -- post-IMB needs the hash.)
-  const bool key = key_matches(b, virt_pc, asn, cm);
+  // ... or the same block of another process, taken over below once the
+  // physical address and (where a flush came between) the words agree.
+  const bool adopt = !asm_global && adoptable(b, virt_pc, asn, cm);
+  const bool key = adopt || key_matches(b, virt_pc, asn, cm);
   if (b.valid && b.flush_gen == m_flush_gen && key && b.phys == phys_pc) {
     b.n_instr = n_instr;
+    if (adopt) {
+      b.asn = asn;
+#ifdef JIT_STATS
+      ++m_adopted;
+#endif
+    }
     return &b;
   }
   // Dropped by a flush before it ever compiled: there is no code to
@@ -1166,6 +1185,12 @@ CJitEngine::JitBlock *CJitEngine::record(uint64_t virt_pc, uint64_t phys_pc,
   // interrupt-truncated cold passes make n vary for the same block.
   if (b.code && key && b.phys == phys_pc &&
       b.src_sum == src_hash(dram + phys_pc, b.hash_len)) {
+    if (adopt) {
+      b.asn = asn;
+#ifdef JIT_STATS
+      ++m_adopted;
+#endif
+    }
     b.valid = true;
     b.flush_gen = m_flush_gen;
     b.n_instr = n_instr;
@@ -1259,7 +1284,8 @@ CJitEngine::JitBlock *CJitEngine::revalidate_flushed(uint64_t virt_pc,
   // pass. The key (tag, asn, mode) and phys/hash still guard collisions,
   // cross-process aliasing, another mode, page remaps, and self-modifying
   // code.
-  if (!(b.code && key_matches(b, virt_pc, asn, cm)))
+  const bool adopt = adoptable(b, virt_pc, asn, cm);
+  if (!(b.code && (adopt || key_matches(b, virt_pc, asn, cm))))
     return nullptr;
 #ifdef JIT_STATS
   ++m_rev_calls;
@@ -1298,6 +1324,12 @@ CJitEngine::JitBlock *CJitEngine::revalidate_flushed(uint64_t virt_pc,
 #ifdef JIT_STATS
   ++m_rev_ok;
 #endif
+  if (adopt) { // the same words at the same place, for another process
+    b.asn = asn;
+#ifdef JIT_STATS
+    ++m_adopted;
+#endif
+  }
   b.valid = true; // flush_non_global() may have cleared it; the hash just
                   // re-validated the bytes
   b.code_gen = m_code_map ? m_code_map->write_gen() : 0;
@@ -3723,6 +3755,13 @@ void CJitEngine::compile_block(
     void *misc_helper, void *read_vpte_helper, void *read_wchk_helper,
     void *itof_helper, void *ftoi_helper, void *fltl_helper,
     void *fp_read_helper, void *fp_write_helper, void *fltv_helper) {
+#ifdef JIT_STATS
+  struct CompileTimer {
+    uint64_t &sum, t0;
+    explicit CompileTimer(uint64_t &s) : sum(s), t0(jit_rdtsc()) {}
+    ~CompileTimer() { sum += jit_rdtsc() - t0; }
+  } compile_timer(m_tsc_compile);
+#endif
   using namespace asmjit;
   // Reclaim must self-trigger here, NOT only in flush(): flush() runs when the
   // guest executes IMB/IC_FLUSH, and a compute-heavy phase can go minutes
@@ -4491,8 +4530,10 @@ uint64_t CJitEngine::note_exec(uint32_t native_instr, uint32_t interp_instr,
     const double cf = 100.0 * (double)m_tsc_compiled / (double)win_tsc;
     const double itf = 100.0 * (double)m_tsc_interp / (double)win_tsc;
     printf("[JIT][STATS][CPU%d] time-split: compiled %.1f%% | interp %.1f%% | "
-           "dispatch %.1f%%\n",
-           m_cpu_id, cf, itf, (cf + itf < 100.0) ? (100.0 - cf - itf) : 0.0);
+           "dispatch %.1f%% (of which compiling %.1f%%, idle sleep %.1f%%)\n",
+           m_cpu_id, cf, itf, (cf + itf < 100.0) ? (100.0 - cf - itf) : 0.0,
+           100.0 * (double)m_tsc_compile / (double)win_tsc,
+           100.0 * (double)m_tsc_idle / (double)win_tsc);
   }
   // Bail-cause: of the compiled-chain dispatches (m_stat_hot), how many bailed
   // via a cached-link miss (branches/fall-through) vs a jit_indirect miss
@@ -4520,6 +4561,8 @@ uint64_t CJitEngine::note_exec(uint32_t native_instr, uint32_t interp_instr,
   const uint64_t fresh = m_fresh_tag + m_fresh_asn + m_fresh_mode +
                          m_fresh_phys + m_fresh_hash + m_fresh_cold;
   if (fresh)
+    printf("[JIT][STATS][CPU%d] adopted from another address space: %llu\n",
+           m_cpu_id, (unsigned long long)m_adopted);
     printf("[JIT][STATS][CPU%d] fresh-cause: tag %llu | asn %llu | mode %llu | "
            "phys %llu | hash %llu | cold %llu (of %llu recompiled)\n",
            m_cpu_id, (unsigned long long)m_fresh_tag,
@@ -4909,6 +4952,8 @@ uint64_t CJitEngine::note_exec(uint32_t native_instr, uint32_t interp_instr,
   m_stat_native = m_stat_interp = m_stat_hot = m_stat_miss =
       0; // reset the window
   m_tsc_compiled = m_tsc_interp = 0;
+  m_tsc_compile = m_tsc_idle = 0;
+  m_adopted = 0;
   m_tsc_window_start = jit_rdtsc(); // next window's split denominator starts
                                     // after this report's I/O
   m_bail_link = m_jmp_attempt = m_jmp_hit = 0;

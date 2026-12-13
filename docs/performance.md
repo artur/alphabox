@@ -1732,6 +1732,53 @@ is inconclusive at -1.0%, but every section's MIPS moved up (`ldst` 4564 ->
 exist. It failed to assemble, every stub fell back to the helper, and SRM
 and Windows both still passed. `srm_run.sh`'s emit-error check caught it.)
 
+## Many short processes
+
+Measured on 2026-12-13 with a JIT_STATS build and Windows 2000 on two
+processors running `cmd /c for /l %i in (1,1,1500) do @cmd /c ver >nul`
+(`win_workload.sh`), one run per row, so the times are indications and
+not ledger figures.
+
+A block is keyed by its address space, and each new `cmd.exe` is a new
+one: per 100 million instructions about 20 000 blocks were compiled, all
+but about 4 000 of them code already compiled for the process before.
+The dispatcher now takes such a block over when the address, the mode,
+the physical page and the source words agree (`CJitEngine::adoptable`;
+`ALPHABOX_JIT_ADOPT=0` for the old behaviour). Compiled code holds
+nothing that depends on the address space number, and every link into it
+is checked against the epoch, which each address space change moves.
+Per 100 million instructions, off and on: compiles 20 000 and 4 000,
+instructions run compiled 93% and 98.7%, code cache growth 16 MB and
+3.4 MB. The workload's time did not change, because of the next point.
+
+The processors were asleep about 70% of the time, each sleep running its
+full millisecond, with next to no disk interrupts. NT gives a thread to
+an idle processor by writing its NextThread, without an interrupt, so
+the sleeping processor saw it only when the sleep ran out. While another
+processor is running, an idle one now sleeps
+`ALPHABOX_IDLE_HANDOFF_US` microseconds (default 20):
+
+| Handoff sleep | Workload | Host CPU at an idle desktop |
+| --- | --- | --- |
+| 0 (one millisecond) | 121.1 s | 3.0 to 3.7% |
+| 100 | 91.2 s, 91.3 s | 3.7 to 4.2% |
+| 20 | 80.7 s | 3.1 to 3.5% |
+
+The host does not sleep as briefly as asked (the average sleep at 20 was
+about 0.2 ms), and the processors still sleep about 65% of the time at
+the best setting: that remainder is not explained. Two further steps
+were tried and removed for showing nothing: waking the other sleepers
+when one is woken by an interrupt (91.2 s), and not sleeping at all for
+300 microseconds after real work (89.2 s). The host cost with one busy
+processor and one idle was not measured.
+
+The same run priced the link epoch: an address space change moved it
+3 000 to 5 000 times per 100 million instructions, with about 900 000
+stale links found, one per 110 instructions. Of the time a processor
+was awake, about 18% went to compiling and about 14% to the rest of the
+dispatcher, those misses included. The code arena was reclaimed 3 or 4
+times in the whole run.
+
 ## The cycle counter
 
 *2026-09-19.* A Windows 2000 guest reads RPCC about **21 million times a

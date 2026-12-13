@@ -175,20 +175,49 @@ static inline bool nt_park_head(const char *dram, u64 dram_size, u64 phys) {
 // IPI. It also wakes by its next interval-timer tick, which its own
 // dispatch batches fire. Guest time is wall-clock based, so sleeping only
 // slows the spin.
+//
+// While another processor is running, the sleep is short
+// (ALPHABOX_IDLE_HANDOFF_US, default 20; 0 for the full millisecond):
+// NT hands a thread to an idle processor by writing its NextThread, with
+// no interrupt, so only a running processor can give this one work
+// unannounced, and the wait for the poll is then the latency of every
+// such handoff. Starting a process is a chain of them (1500 short cmd.exe
+// processes: both processors asleep 70% of the time, each sleep running
+// its full millisecond). With every other processor asleep too, nothing
+// can arrive without an interrupt, and the millisecond stands.
+static std::atomic<int> g_idle_asleep{0};
+static const int g_idle_handoff_us = [] {
+  const char *e = getenv("ALPHABOX_IDLE_HANDOFF_US");
+  const int v = e ? atoi(e) : 20;
+  return (v > 0 && v < 1000) ? v : 0;
+}();
 void CAlphaCPU::jit_idle_pause() {
-  auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
+  const bool handoff =
+      g_idle_handoff_us && g_idle_asleep.load(std::memory_order_relaxed) + 1 <
+                               cSystem->get_cpu_num();
+  auto deadline = std::chrono::steady_clock::now() +
+                  (handoff ? std::chrono::microseconds(g_idle_handoff_us)
+                           : std::chrono::microseconds(1000));
   if (m_tick.due() < deadline)
     deadline = m_tick.due();
   const auto t0 = std::chrono::steady_clock::now();
+#ifdef JIT_STATS
+  const uint64_t tsc0 = jit_rdtsc();
+#endif
   std::unique_lock<std::mutex> lk(m_idle_mx);
   m_idle_sleeping.store(true);
+  ++g_idle_asleep;
   if (!state.check_int && !state.check_timers && !state.eir)
     m_idle_cv.wait_until(lk, deadline);
+  --g_idle_asleep;
   m_idle_sleeping.store(false);
   // A sleep of the thread's own: the time counts in full on its cycle
   // counter (cc_bound_after_sleep).
   cc_bound_after_sleep(std::chrono::steady_clock::now());
+#ifdef JIT_STATS
+  if (m_jit)
+    m_jit->note_idle_tsc(jit_rdtsc() - tsc0);
+#endif
   ++m_idle_sleeps;
   m_idle_slept_ns += (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(
                          std::chrono::steady_clock::now() - t0)

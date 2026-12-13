@@ -503,6 +503,7 @@ stopped process, shows up as one long wait or hold.
 | --- | --- |
 | `ALPHABOX_NO_IDLE=1` | JIT builds: disable idle pacing. |
 | `ALPHABOX_IDLESTATS=1` | JIT builds: print idle-pacing counters every 2000 idle-loop visits. |
+| `ALPHABOX_IDLE_HANDOFF_US=<n>` | JIT builds: how long an idle processor sleeps while another one is running, in microseconds (default 20; 0 for the full millisecond it sleeps when all are idle). See [performance.md](performance.md), "Many short processes". |
 | `ALPHABOX_STALL_SKIP=0` | JIT builds: make a guest's `RPCC` delay loop wait in real time, as the hardware would, instead of handing it the cycles it is waiting for. |
 | `ALPHABOX_PORT61_PACE=0` | Spin on the ISA refresh-toggle bit of port 61h instead of sleeping to the next edge. |
 | `ALPHABOX_RATE=<sec>` | JIT builds: every `<sec>` seconds (fractions allowed), print each processor's instruction rate and what its `IMB`s, cycle-counter reads and delay loops cost, and its interval-timer ticks: how many, how many came over a quarter period late and the largest lag that gave its cycle counter, and the backlog dropped (`%CPUn-I-TICK`). |
@@ -535,6 +536,7 @@ The switches, each for a same-binary A/B or for isolating a fault:
 | `ALPHABOX_JIT_PINLOG=1` | Print each change of pin set, with the share of register accesses the old and the new set cover. |
 | `ALPHABOX_JIT_CHAIN=0` | Compiled blocks never run on into one another, as on a JIT_VERIFY build. |
 | `ALPHABOX_JIT_INLMEM=0` | Every load and store from compiled code calls its helper, as on a JIT_VERIFY build. |
+| `ALPHABOX_JIT_ADOPT=0` | Compile a block again for each address space, as before; by default code compiled for the same address, physical page and words under another address space is taken over. |
 | `ALPHABOX_JIT_RAS=1` | AArch64: the return stack. A compiled call pushes its return address and a compiled `RET` to it leaves through a host `RET`. Off by default: no gain was resolved ([performance.md](performance.md), "Return prediction"). |
 | `ALPHABOX_JIT_RPCC=0` | `RPCC` calls its helper instead of the generated stub, as on a JIT_VERIFY build. |
 
